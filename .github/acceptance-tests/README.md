@@ -14,6 +14,33 @@ All seven suites run for each eligible release commit, including changes that on
 
 Each QA job verifies the PR still points to the pushed SHA before checkout and before its resource command. Reject pending deployments for superseded revisions to clear their suite queues. Commands already running finish their cleanup. The `Release acceptance` result requires successful PR selection and blocking acceptance across the entire matrix.
 
+## Manual runs
+
+Because selection only fires for the release PR, and the release PR is created from changes already on `main`, a suite is never exercised against code that is still in review. `Acceptance (manual)` closes that gap.
+
+Run it from the Actions tab, or:
+
+```sh
+gh workflow run acceptance-manual.yaml --ref <branch> -f suite=observability
+gh workflow run acceptance-manual.yaml --ref <branch> -f suite=observability -f run=TestForwardingEndpointHTTPS
+```
+
+It is `workflow_dispatch` only. Dispatch requires write access and can only select a ref that exists in this repository, so a fork's pull request branch cannot reach it — which matters because this repository is public. The workflow must exist on the default branch before it appears; dispatching a ref runs that ref's copy.
+
+It does not reuse `acceptance-test.yaml`. That workflow's freshness guard requires a `pull_request` event and rejects every other event, which `current-pr.test.mjs` pins; routing a dispatch through it would mean weakening that guard.
+
+Credentials come from the `observability-acceptance` environment, not `QA`. The token there belongs to an organization whose registered clusters are lab-only, which is what makes the pipeline suites safe to run: a pipeline creates one connector per source Kafka cluster holding the stream's topics, so an organization with a production cluster footprint would provision real connectors in a production zone. The environment is the boundary — workflow conditions alone do not protect a credential from modified branch code.
+
+To confirm an organization is lab-only before trusting it, list its streams and check every `zones_active` entry:
+
+```sh
+curl -s -X POST "$COREWEAVE_API_ENDPOINT/coreweave.telemetryrelay.svc.cluster.v1beta1.TelemetryRelayService/ListStreams" \
+  -H "Authorization: Bearer $COREWEAVE_API_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1' -d '{}'
+```
+
+The `Connect-Protocol-Version` header is required. Without it the request 404s, and the 404 is reported as `TELEMETRYRELAY_ENDPOINT_NOT_FOUND`, which reads like a missing forwarding endpoint rather than a missing route.
+
 ## Non-blocking acceptance
 
 Non-blocking acceptance tests exercise scenarios that do not currently gate merges or releases. Maintainers review their actual results and move suitable cases into required acceptance coverage.
