@@ -3,6 +3,7 @@ package iam
 import (
 	"context"
 	"fmt"
+	"time"
 
 	directoryv1alpha "buf.build/gen/go/coreweave/directory/protocolbuffers/go/coreweave/directory/v1alpha"
 	"connectrpc.com/connect/v2"
@@ -211,6 +212,71 @@ func (m *ServiceAccountResourceModel) createRequest() *directoryv1alpha.CreateSe
 	return request
 }
 
+type serviceAccountReady func(*directoryv1alpha.ServiceAccount) bool
+
+// readBackServiceAccount retries NotFound and visible responses that have not
+// reached the requested state. The shared client owns transport retries, so
+// other error codes are returned immediately.
+func readBackServiceAccount(
+	ctx context.Context,
+	policy createReadBackPolicy,
+	get func(context.Context) (*directoryv1alpha.ServiceAccount, error),
+	ready serviceAccountReady,
+) (*directoryv1alpha.ServiceAccount, error) {
+	retryCtx, cancel := context.WithTimeout(ctx, policy.timeout)
+	defer cancel()
+
+	delay := policy.initialDelay
+	var lastVisible *directoryv1alpha.ServiceAccount
+	var lastErr error
+	for {
+		account, err := get(retryCtx)
+		if err == nil && (ready == nil || ready(account)) {
+			return account, nil
+		}
+		if err == nil {
+			if account != nil {
+				lastVisible = account
+			}
+			lastErr = fmt.Errorf("service account has not reached the requested state")
+		} else {
+			lastErr = err
+		}
+		if retryCtx.Err() != nil {
+			return finishServiceAccountReadBack(policy, lastVisible, lastErr, ctx.Err(), retryCtx.Err())
+		}
+		if err != nil && !coreweave.IsNotFoundError(err) {
+			return nil, err
+		}
+
+		timer := time.NewTimer(delay)
+		select {
+		case <-retryCtx.Done():
+			timer.Stop()
+			return finishServiceAccountReadBack(policy, lastVisible, lastErr, ctx.Err(), retryCtx.Err())
+		case <-timer.C:
+		}
+
+		if delay < policy.maxDelay {
+			delay *= 2
+			if delay > policy.maxDelay {
+				delay = policy.maxDelay
+			}
+		}
+	}
+}
+
+func finishServiceAccountReadBack(
+	policy createReadBackPolicy,
+	lastVisible *directoryv1alpha.ServiceAccount,
+	lastErr, parentErr, retryErr error,
+) (*directoryv1alpha.ServiceAccount, error) {
+	if parentErr == nil && lastVisible != nil {
+		return lastVisible, nil
+	}
+	return nil, readBackError(policy, "service account", lastErr, parentErr, retryErr)
+}
+
 func activeIsConfigured(active types.Bool) bool {
 	return !active.IsNull() && !active.IsUnknown()
 }
@@ -255,7 +321,15 @@ func (r *ServiceAccountResource) recoverServiceAccountResponse(
 		responseErr = fmt.Errorf("response reported active=%t instead of active=%t", account.GetActive(), *desiredActive)
 	}
 
-	readBack, readErr := r.client.Directory.GetServiceAccount(ctx, &directoryv1alpha.GetServiceAccountRequest{Name: &name})
+	var ready serviceAccountReady
+	if desiredActive != nil {
+		ready = func(account *directoryv1alpha.ServiceAccount) bool {
+			return account != nil && account.GetActive() == *desiredActive
+		}
+	}
+	readBack, readErr := readBackServiceAccount(ctx, r.readBackPolicy, func(readCtx context.Context) (*directoryv1alpha.ServiceAccount, error) {
+		return r.client.Directory.GetServiceAccount(readCtx, &directoryv1alpha.GetServiceAccountRequest{Name: &name})
+	}, ready)
 	if readErr != nil {
 		if rpcErr != nil {
 			return nil, rpcErr
@@ -442,7 +516,8 @@ func (r *ServiceAccountResource) Update(ctx context.Context, req resource.Update
 		return
 	}
 
-	if activeIsConfigured(config.Active) && activeIsConfigured(plan.Active) && account.GetActive() != plan.Active.ValueBool() {
+	updateActive := activeIsConfigured(config.Active) && activeIsConfigured(plan.Active) && !plan.Active.Equal(state.Active)
+	if updateActive && account.GetActive() != plan.Active.ValueBool() {
 		desiredActive := plan.Active.ValueBool()
 		var applied bool
 		var updateErr error
