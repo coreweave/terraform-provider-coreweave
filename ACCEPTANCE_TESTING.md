@@ -13,7 +13,7 @@ make testacc SUITES=cks TEST_ACC_PARALLEL=3 TEST_ACC_TIMEOUT=60m
 make testacc SUITES='caller_identity networking'
 ```
 
-`make testacc` sets `TF_ACC=1`. Non-blocking acceptance runners are excluded by their build tag. Without `SUITES`, it runs `caller_identity`, `cks`, `networking`, `object_storage`, `inference`, and `container_registry`, in that order. Local commands don't acquire the GitHub suite lock.
+`make testacc` sets `TF_ACC=1`. Non-blocking acceptance runners are excluded by their build tag. Without `SUITES`, it runs `caller_identity`, `cks`, `networking`, `object_storage`, `inference`, `container_registry`, and `iam`, in that order. Local commands don't acquire the GitHub suite lock.
 
 The default timeout is `45m` per package. Set `TEST_ACC_TIMEOUT` to override it. Set `TEST_ACC_PARALLEL` to control Go's `-parallel` limit. When `TEST_ACC_PARALLEL` is unset, Go uses its default parallelism.
 
@@ -46,8 +46,10 @@ Use the suite's existing name generator and a random suffix. The general accepta
 | Inference | `test-acc-inf-` |
 | Object storage | `tf-acc-objs-` |
 | Container registry | Configured prefix, `q-tfacc-cr-` in CI by default |
+| IAM service account | `tf-acc-sa-` |
+| IAM access policy | `tf-acc-ap-` |
 
-Caller identity creates no resources and registers no sweeper. CKS, networking, caller identity, and container registry share `US-LAB-01A` under separate suite locks. Object storage uses `US-EAST-04A`. Inference uses `RNO2A`.
+Caller identity creates no resources and registers no sweeper. IAM resources are organization-scoped and do not use a zone. CKS, networking, caller identity, and container registry share `US-LAB-01A` under separate suite locks. Object storage uses `US-EAST-04A`. Inference uses `RNO2A`.
 
 The repository prefix test compares prefixes only among sweepers that delete the same resource type. CKS clusters can use `test-acc-` because the VPC and inference sweepers delete different resource types. CKS and networking VPC sweepers use distinct, non-overlapping prefixes. No same-type overlap exceptions are needed. Registry prefix overrides still need review for isolation.
 
@@ -62,7 +64,7 @@ make testacc-sweep SUITES=cks
 
 Sweepers skip resources younger than `TEST_ACC_SWEEP_MIN_AGE`, which defaults to `2h`. Set a positive Go duration, such as `3h`, to increase it. The default exceeds the current suite timeouts. Sweepers log every age-based skip. When an API supports a timestamp, sweepers also skip resources with a missing or invalid timestamp. Dry runs apply the same guard.
 
-The guard covers clusters, VPCs, registry namespaces, buckets, inference deployments, capacity claims, and gateways. Object-storage organization access policies expose no creation timestamp. Their sweeper retains its existing prefix-only behavior. It can't protect a local policy test by age.
+The guard covers clusters, VPCs, registry namespaces, buckets, inference deployments, capacity claims, gateways, IAM service accounts, and IAM access policies. Object-storage organization access policies expose no creation timestamp. Their sweeper retains its existing prefix-only behavior. It can't protect a local policy test by age.
 
 Local and manual runs share QA resources with CI but have no CI lock. The age guard protects recent resources, not all active runs. A long local run can outlive it.
 

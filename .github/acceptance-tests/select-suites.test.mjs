@@ -1,19 +1,35 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { selectSuites } from './select-suites.mjs';
+import { allSuites, selectSuites } from './select-suites.mjs';
 
 const head = 'a'.repeat(40);
 const repository = 'public/fixture';
-const expectedSuites = ['caller_identity', 'cks', 'container_registry', 'inference', 'networking', 'object_storage', 'service_account'];
+const expectedSuites = ['caller_identity', 'cks', 'container_registry', 'iam', 'inference', 'networking', 'object_storage'];
+const repositoryRoot = fileURLToPath(new URL('../..', import.meta.url));
 const pr = (overrides = {}) => ({ state: 'open', head: { sha: head, ref: 'renovate/dependencies', repo: { full_name: repository } },
   base: { ref: 'main', repo: { full_name: repository } }, ...overrides });
 const release = () => pr({ head: { ...pr().head, ref: 'release-please--branches--main' } });
 const select = metadata => selectSuites(metadata, head, repository);
+
+test('default suite lists agree and every suite has a Go package directory', () => {
+  const makefile = readFileSync(join(repositoryRoot, 'GNUmakefile'), 'utf8');
+  const makefileSuites = makefile.match(/^SUITES\?=([^\n]+)$/m);
+  assert.ok(makefileSuites, 'GNUmakefile must define the default SUITES list');
+
+  const parsedMakefileSuites = makefileSuites[1].trim().split(/\s+/).sort();
+  assert.deepEqual([...allSuites].sort(), expectedSuites);
+  assert.deepEqual(parsedMakefileSuites, expectedSuites);
+  for (const suite of expectedSuites) {
+    const packageDirectory = join(repositoryRoot, 'coreweave', suite);
+    assert.ok(existsSync(packageDirectory) && statSync(packageDirectory).isDirectory(),
+      `missing coreweave/${suite} package directory`);
+  }
+});
 
 test('ordinary and Renovate PRs skip QA even when labels or titles request it', () => {
   for (const ref of ['renovate/dependencies', 'fix/provider', 'docs/update']) {

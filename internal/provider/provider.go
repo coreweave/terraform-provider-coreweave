@@ -12,12 +12,11 @@ import (
 	calleridentity "github.com/coreweave/terraform-provider-coreweave/coreweave/caller_identity"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/cks"
 	containerregistry "github.com/coreweave/terraform-provider-coreweave/coreweave/container_registry"
+	"github.com/coreweave/terraform-provider-coreweave/coreweave/iam"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/inference"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/networking"
 	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/sandbox"
-	serviceaccount "github.com/coreweave/terraform-provider-coreweave/coreweave/service_account"
-	workloadfederation "github.com/coreweave/terraform-provider-coreweave/coreweave/workload_federation"
 	"github.com/coreweave/terraform-provider-coreweave/internal/auth"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/function"
@@ -248,10 +247,10 @@ func (p *CoreweaveProvider) Resources(ctx context.Context) []func() resource.Res
 		inference.NewInferenceHotLoadResource,
 		inference.NewInferenceCapacityClaimResource,
 		inference.NewInferenceGatewayResource,
-		workloadfederation.NewOIDCConfigResource,
-		serviceaccount.NewAccessPolicyResource,
-		serviceaccount.NewOIDCTrustConfigResource,
-		serviceaccount.NewServiceAccountResource,
+		iam.NewOIDCConfigResource,
+		iam.NewAccessPolicyResource,
+		iam.NewOIDCTrustConfigResource,
+		iam.NewServiceAccountResource,
 		containerregistry.NewNamespaceResource,
 		containerregistry.NewAccessConfigurationResource,
 		containerregistry.NewLifecyclePolicyResource,
@@ -267,7 +266,7 @@ func (p *CoreweaveProvider) DataSources(ctx context.Context) []func() datasource
 		inference.NewInferenceDeploymentParametersDataSource,
 		inference.NewCapacityClaimParametersDataSource,
 		inference.NewGatewayParametersDataSource,
-		workloadfederation.NewOIDCConfigDataSource,
+		iam.NewOIDCConfigDataSource,
 		containerregistry.NewNamespaceDataSource,
 		containerregistry.NewNamespacesDataSource,
 		containerregistry.NewZonesDataSource,

@@ -1,4 +1,4 @@
-package serviceaccount_test
+package iam_test
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 	directoryv1alpha "buf.build/gen/go/coreweave/directory/protocolbuffers/go/coreweave/directory/v1alpha"
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
-	serviceaccount "github.com/coreweave/terraform-provider-coreweave/coreweave/service_account"
+	"github.com/coreweave/terraform-provider-coreweave/coreweave/iam"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	frameworkfunction "github.com/hashicorp/terraform-plugin-framework/function"
 	frameworkprovider "github.com/hashicorp/terraform-plugin-framework/provider"
@@ -71,13 +71,13 @@ func (p *readBackTestProvider) Resources(ctx context.Context) []func() framework
 	resources := p.Provider.Resources(ctx)
 	for index, factory := range resources {
 		switch factory().(type) {
-		case *serviceaccount.ServiceAccountResource:
+		case *iam.ServiceAccountResource:
 			resources[index] = func() frameworkresource.Resource {
-				return serviceaccount.NewServiceAccountResourceWithReadBackPolicy(p.timeout, testReadBackInitialDelay, testReadBackMaxDelay)
+				return iam.NewServiceAccountResourceWithReadBackPolicy(p.timeout, testReadBackInitialDelay, testReadBackMaxDelay)
 			}
-		case *serviceaccount.AccessPolicyResource:
+		case *iam.AccessPolicyResource:
 			resources[index] = func() frameworkresource.Resource {
-				return serviceaccount.NewAccessPolicyResourceWithReadBackPolicy(p.timeout, testReadBackInitialDelay, testReadBackMaxDelay)
+				return iam.NewAccessPolicyResourceWithReadBackPolicy(p.timeout, testReadBackInitialDelay, testReadBackMaxDelay)
 			}
 		}
 	}
