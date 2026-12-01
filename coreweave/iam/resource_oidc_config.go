@@ -1,4 +1,4 @@
-package workloadfederation
+package iam
 
 import (
 	"context"
@@ -7,7 +7,6 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
-	"time"
 
 	controlplanev1beta1 "buf.build/gen/go/coreweave/workload-federation/protocolbuffers/go/coreweave/workload_federation/control_plane/v1beta1"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
@@ -21,7 +20,6 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"google.golang.org/protobuf/types/known/fieldmaskpb"
-	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 var (
@@ -237,13 +235,6 @@ func (m *OIDCConfigResourceModel) ToUpdateRequest(state *OIDCConfigResourceModel
 	}
 
 	return req
-}
-
-func timestampValue(timestamp *timestamppb.Timestamp) types.String {
-	if timestamp == nil {
-		return types.StringNull()
-	}
-	return types.StringValue(timestamp.AsTime().Format(time.RFC3339))
 }
 
 // SetFromProto replaces all remote fields in the model so out-of-band changes are reflected as drift.
