@@ -50,11 +50,13 @@ test('release-only success requires the full QA matrix and normal validation wit
   assert.doesNotMatch(marker, /allowed-skips:|continue-on-error:|always\(/);
 });
 
-test('release-please uses native PR workflow approval for the workflow containing full acceptance', () => {
+test('release-please opens release PRs with the cw-release-helper-public app token and a read-only GITHUB_TOKEN', () => {
   const writer = readFileSync(new URL('../workflows/release-please.yaml', import.meta.url), 'utf8');
-  assert.match(writer, /token: \$\{\{ github\.token \}\}/);
-  assert.match(writer, /permissions:\n      contents: write\n      pull-requests: write/);
-  assert.doesNotMatch(writer, /app-token|create-github-app-token|ORG_RENOVATE/);
+  assert.match(writer, /doppler-token: \$\{\{ secrets\.DOPPLER_RELEASE_HELPER_TOKEN \}\}/);
+  assert.match(writer, /uses: actions\/create-github-app-token@[0-9a-f]{40}/);
+  assert.match(writer, /token: \$\{\{ steps\.app-token\.outputs\.token \}\}/);
+  assert.match(writer, /permissions:\n      contents: read\n    steps:/);
+  assert.doesNotMatch(writer, /github\.token|contents: write|pull-requests: write|ORG_RENOVATE/);
   assert.match(workflow, /^  pull_request:\n    types: \[opened, synchronize, reopened\]$/m);
   assert.match(job('acceptance-tests'), /^    uses: \.\/\.github\/workflows\/acceptance-test\.yaml$/m);
   assert.doesNotMatch(workflow, /approve-acceptance:|name: release-acceptance\n|environment:/);
