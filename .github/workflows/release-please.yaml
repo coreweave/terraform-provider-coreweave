@@ -16,6 +16,7 @@ jobs:
   release-please:
     if: github.ref == 'refs/heads/main'
     runs-on: cw-static-pub-x64-4c
+    environment: release
     # Release PRs are opened by cw-release-helper-public, the only actor allowed to
     # write release-please--branches--main (ruleset 28027057). GITHUB_TOKEN stays read-only.
     permissions:

@@ -30,7 +30,7 @@ Non-blocking test failures do not fail `acceptance-tests`, `PR validation`, `Rel
 
 ## Publication
 
-Release Please only manages release PRs; it does not create tags or GitHub releases. It authenticates as `cw-release-helper-public`, whose key it reads from Doppler at runtime; the `QA` environment approval described above gates acceptance. Renovate continues to use its existing App credentials, so routine dependency PRs run their fast checks automatically. QA suites continue to use the existing `QA` environment and credentials.
+Release Please only manages release PRs; it does not create tags or GitHub releases. It authenticates as `cw-release-helper-public`, whose key it reads from Doppler at runtime with the `release` environment's `DOPPLER_RELEASE_HELPER_TOKEN`; the `QA` environment approval described above gates acceptance. Renovate continues to use its existing App credentials, so routine dependency PRs run their fast checks automatically. QA suites continue to use the existing `QA` environment and credentials.
 
 On a push to `main`, `Release` looks for a release PR merged at the pushed commit. When it finds one, it verifies the PR's identity and waits for the candidate's `Tests` run using `gh run watch`. It requires that run's `Release acceptance` job to succeed, then verifies that the merged commit's tree matches the tested PR head. Missing, failed, skipped, canceled, or stale validation blocks publication. The workflow cannot prevent an early merge when required-check settings are absent. Keep the release PR open until `Release acceptance` succeeds so queued QA phases can pass their freshness guards. Commands already running may finish after merge; publication still waits for full successful validation of the identical candidate tree.
 
