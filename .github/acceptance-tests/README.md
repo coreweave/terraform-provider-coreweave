@@ -8,7 +8,7 @@ Every release-please PR from this repository's `release-please--branches--main` 
 
 Selection fetches current PR metadata and requires an open PR at the requested head SHA. A stale rerun, closed PR, incomplete metadata, or lookup failure fails selection. Forks and similarly named branches do not qualify as release candidates.
 
-Release Please creates and updates PRs with the repository's `GITHUB_TOKEN`. GitHub holds the resulting `pull_request` workflows for human approval. On the release PR, click **Approve workflows to run** in the checks/merge area to start `Tests`, including its full seven-suite acceptance matrix. No separate environment approval or navigation to workflow runs is needed. Each automation-triggered PR revision requires approval. Human pushes, **Update branch**, or reopening the release PR can start workflows without that prompt; use those actions only when you intend to start QA. See [GitHub's workflow triggering documentation](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
+Release Please creates and updates PRs with the `cw-release-helper-public` GitHub App, so `Tests` starts automatically on each release PR revision. Acceptance jobs use the `QA` environment, which only accepts the `release-please--branches--main` branch and requires approval from `cloud-platform-api-team`. On the release PR's `Tests` run, click **Review deployments** and approve `QA` to start the full seven-suite acceptance matrix. Each revision needs a new approval. Only the App can push `release-please--branches--main` (ruleset 28027057).
 
 After approval, acceptance waits for compilation, lint, module consistency, and unit tests. Snapshot builds and documentation generation remain parallel.
 
@@ -30,7 +30,7 @@ Non-blocking test failures do not fail `acceptance-tests`, `PR validation`, `Rel
 
 ## Publication
 
-Release Please only manages release PRs; it does not create tags or GitHub releases. Its built-in token enables the PR-level workflow approval described above. Renovate continues to use its existing App credentials, so routine dependency PRs run their fast checks automatically. QA suites continue to use the existing `QA` environment and credentials.
+Release Please only manages release PRs; it does not create tags or GitHub releases. It authenticates as `cw-release-helper-public`, whose key it reads from Doppler at runtime; the `QA` environment approval described above gates acceptance. Renovate continues to use its existing App credentials, so routine dependency PRs run their fast checks automatically. QA suites continue to use the existing `QA` environment and credentials.
 
 On a push to `main`, `Release` looks for a release PR merged at the pushed commit. When it finds one, it verifies the PR's identity and waits for the candidate's `Tests` run using `gh run watch`. It requires that run's `Release acceptance` job to succeed, then verifies that the merged commit's tree matches the tested PR head. Missing, failed, skipped, canceled, or stale validation blocks publication. The workflow cannot prevent an early merge when required-check settings are absent. Keep the release PR open until `Release acceptance` succeeds so queued QA phases can pass their freshness guards. Commands already running may finish after merge; publication still waits for full successful validation of the identical candidate tree.
 
