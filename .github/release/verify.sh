@@ -41,16 +41,29 @@ if [[ "$GITHUB_EVENT_NAME" == push ]]; then
   [[ "$commit" == "$GITHUB_SHA" ]]
 fi
 
-# Wait only for Tests: publication's own checks can still be pending on this PR.
-run=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow test.yml --commit "$head" --event pull_request --limit 1 --json databaseId --jq '.[0].databaseId // empty')
-[[ "$run" =~ ^[1-9][0-9]*$ ]]
-gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status
-jobs=$(gh run view "$run" --repo "$GITHUB_REPOSITORY" --json jobs)
-# Ordinary PR validation alone does not prove that full acceptance ran.
-jq -e '
-  [.jobs[] | select(.name == "Release acceptance")] |
-  length == 1 and .[0].conclusion == "success"
-' <<< "$jobs" >/dev/null
+require_workflow_job() {
+  local workflow=$1 event=$2 job=$3 title=${4:-} run
+  local endpoint="repos/$GITHUB_REPOSITORY/actions/workflows/$workflow/runs"
+  # GitHub's pull_requests association can change when Release Please reuses
+  # its branch. The PR workflow records the original PR number in its run name.
+  run=$(gh api --paginate "$endpoint?event=$event&branch=release-please--branches--main&head_sha=$head" |
+    jq -sr --arg repo "$GITHUB_REPOSITORY" --arg title "$title" '
+      [.[] | .workflow_runs[] | select(.head_repository.full_name == $repo and
+        ($title == "" or .display_title == $title))] | max_by(.run_number) | .id // empty
+    ')
+  if [[ ! "$run" =~ ^[1-9][0-9]*$ ]]; then
+    echo "Missing $workflow run for release PR #$PR_NUMBER at $head." >&2
+    return 1
+  fi
+  gh run watch "$run" --repo "$GITHUB_REPOSITORY" --exit-status
+  gh run view "$run" --repo "$GITHUB_REPOSITORY" --json jobs |
+    jq -e --arg job "$job" '
+      [.jobs[] | select(.name == $job)] | length == 1 and .[0].conclusion == "success"
+    ' >/dev/null
+}
+
+require_workflow_job test.yml pull_request 'PR validation' "Tests for PR #$PR_NUMBER"
+require_workflow_job release-acceptance.yml push "Release acceptance for PR #$PR_NUMBER"
 
 # Reject changes introduced at merge that were absent from the tested release candidate.
 head_tree=$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$head" --jq .tree.sha)

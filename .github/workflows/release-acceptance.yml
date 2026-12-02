@@ -1,0 +1,64 @@
+name: Release acceptance
+run-name: Release acceptance for ${{ github.sha }}
+
+on:
+  push:
+    branches: [release-please--branches--main]
+
+permissions:
+  contents: read
+
+jobs:
+  select-acceptance:
+    if: ${{ !github.event.deleted }}
+    runs-on: cw-static-pub-x64-4c
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      pr-number: ${{ steps.selection.outputs.pr-number }}
+      suites: ${{ steps.selection.outputs.suites }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Find the open release PR at the pushed commit
+        id: selection
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        with:
+          script: |
+            const { resolveReleasePR } = await import(`${process.env.GITHUB_WORKSPACE}/.github/acceptance-tests/select-suites.mjs`);
+            const { number, suites } = await resolveReleasePR(github, context);
+            core.setOutput('pr-number', number);
+            core.setOutput('suites', suites);
+            core.info(`Selected PR #${number} at ${context.sha} for release acceptance.`);
+
+  acceptance-tests:
+    needs: select-acceptance
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: read
+      checks: write
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: ${{ fromJSON(needs.select-acceptance.outputs.suites) }}
+    uses: ./.github/workflows/acceptance-test.yaml
+    with:
+      pr-number: ${{ fromJSON(needs.select-acceptance.outputs.pr-number) }}
+      suite: ${{ matrix.suite }}
+
+  release-acceptance:
+    name: 'Release acceptance for PR #${{ needs.select-acceptance.outputs.pr-number }}'
+    needs: [select-acceptance, acceptance-tests]
+    if: ${{ always() && !github.event.deleted }}
+    runs-on: cw-static-pub-x64-4c
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
+        with:
+          jobs: ${{ toJSON(needs) }}

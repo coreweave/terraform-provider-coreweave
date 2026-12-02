@@ -66,7 +66,7 @@ test('only non-blocking acceptance tolerates job failure and reports the real re
   assert.match(job('nonblocking'), /steps\.nonblocking\.outcome/);
   assert.match(job('nonblocking'), /Non-blocking acceptance \(\$\{process.env.SUITE\}\)/);
   assert.match(job('nonblocking'), /github\.rest\.checks\.create/);
-  assert.match(job('nonblocking'), /head_sha: context\.payload\.pull_request\.head\.sha/);
+  assert.match(job('nonblocking'), /head_sha: context\.sha/);
 });
 
 test('the actual check publisher preserves failures, cancellation, and skipped commands', async () => {
@@ -82,12 +82,12 @@ test('the actual check publisher preserves failures, cancellation, and skipped c
   ]) {
     const calls = [];
     const context = { repo: { owner: 'public', repo: 'fixture' }, serverUrl: 'https://github.com',
-      runId: 42, payload: { pull_request: { head: { sha: 'a'.repeat(40) } } } };
+      runId: 42, sha: 'a'.repeat(40) };
     await publish({ rest: { checks: { create: async params => calls.push(params) } } }, context,
       { env: { SUITE: 'cks', TEST_OUTCOME: outcome, JOB_STATUS: status } });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].name, 'Non-blocking acceptance (cks)');
-    assert.equal(calls[0].head_sha, context.payload.pull_request.head.sha);
+    assert.equal(calls[0].head_sha, context.sha);
     assert.equal(calls[0].conclusion, conclusion, `${outcome}/${status}`);
     assert.equal(calls[0].status, 'completed');
   }
