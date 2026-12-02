@@ -8,7 +8,7 @@ Every release-please PR from this repository's `release-please--branches--main` 
 
 Selection fetches current PR metadata and requires an open PR at the requested head SHA. A stale rerun, closed PR, incomplete metadata, or lookup failure fails selection. Forks and similarly named branches do not qualify as release candidates.
 
-Release Please creates and updates PRs with the `cw-release-helper-public` GitHub App, so `Tests` starts automatically on each release PR revision. Acceptance jobs use the `QA` environment, which only accepts the `release-please--branches--main` branch and requires approval from `cloud-platform-api-team`. On the release PR's `Tests` run, click **Review deployments** and approve `QA` to start the full seven-suite acceptance matrix. Each revision needs a new approval. Only the App can push `release-please--branches--main` (ruleset 28027057).
+Release Please creates and updates PRs with the `cw-release-helper-public` GitHub App, so `Tests` starts automatically on each release PR revision. Acceptance jobs use the `QA` environment, which requires approval from `cloud-platform-api-team`. Its branch rules allow `release-please--branches--main` and `refs/pull/*/merge`, since `pull_request` runs use the merge ref. On the release PR's `Tests` run, click **Review deployments** and approve `QA` to start the full seven-suite acceptance matrix. Each revision needs a new approval. Only the App can push `release-please--branches--main` (ruleset 28027057).
 
 After approval, acceptance waits for compilation, lint, module consistency, and unit tests. Snapshot builds and documentation generation remain parallel.
 
