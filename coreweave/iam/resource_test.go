@@ -152,15 +152,6 @@ func TestReadBackCreated(t *testing.T) {
 	})
 }
 
-func TestActivationErrorMayBeAmbiguous(t *testing.T) {
-	t.Parallel()
-
-	assert.True(t, activationErrorMayBeAmbiguous(connect.Errorf(connect.CodeUnavailable, "unavailable")))
-	assert.True(t, activationErrorMayBeAmbiguous(connect.Errorf(connect.CodeDeadlineExceeded, "deadline")))
-	assert.False(t, activationErrorMayBeAmbiguous(connect.Errorf(connect.CodePermissionDenied, "denied")))
-	assert.False(t, activationErrorMayBeAmbiguous(connect.Errorf(connect.CodeInvalidArgument, "invalid")))
-}
-
 func TestResourceSchemas(t *testing.T) {
 	t.Parallel()
 
@@ -264,6 +255,21 @@ func TestServiceAccountSetFromProtoPreservesAbsentUpdateTime(t *testing.T) {
 	var model ServiceAccountResourceModel
 	require.NoError(t, model.setFromProto(account))
 	assert.True(t, model.UpdatedAt.IsNull())
+}
+
+func TestServiceAccountSetFromProtoPreservesAbsentActive(t *testing.T) {
+	t.Parallel()
+	account := &directoryv1alpha.ServiceAccount{
+		Name: "organizations/a1b2c3/serviceAccounts/ci-agent",
+		Uid:  proto.String("8d39f431-715c-4c6c-916a-849292f97920"),
+	}
+	var model ServiceAccountResourceModel
+	require.NoError(t, model.setFromProto(account))
+	assert.True(t, model.Active.IsNull())
+
+	unknown := ServiceAccountResourceModel{Active: types.BoolUnknown()}
+	require.NoError(t, unknown.fillUnknownFromProto(account))
+	assert.True(t, unknown.Active.IsNull())
 }
 
 func TestServiceAccountFillUnknownFromProtoPreservesKnownValues(t *testing.T) {

@@ -6,7 +6,6 @@ import (
 	"time"
 
 	directoryv1alpha "buf.build/gen/go/coreweave/directory/protocolbuffers/go/coreweave/directory/v1alpha"
-	"connectrpc.com/connect/v2"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -137,10 +136,19 @@ func (m *ServiceAccountResourceModel) setFromProto(account *directoryv1alpha.Ser
 		m.DisplayName = types.StringNull()
 	}
 	m.SystemManaged = types.BoolValue(account.GetSystemManaged())
-	m.Active = types.BoolValue(account.GetActive())
+	m.Active = activeValue(account)
 	m.CreatedAt = timestampValue(account.GetCreateTime())
 	m.UpdatedAt = timestampValue(account.GetUpdateTime())
 	return nil
+}
+
+// activeValue keeps an activation state that the API did not report distinct
+// from false, so an unset field is never mistaken for an inactive account.
+func activeValue(account *directoryv1alpha.ServiceAccount) types.Bool {
+	if !account.HasActive() {
+		return types.BoolNull()
+	}
+	return types.BoolValue(account.GetActive())
 }
 
 // fillUnknownFromProto resolves only attributes that remain unknown in the
@@ -190,7 +198,7 @@ func (m *ServiceAccountResourceModel) fillUnknownFromProto(account *directoryv1a
 		m.SystemManaged = types.BoolValue(account.GetSystemManaged())
 	}
 	if m.Active.IsUnknown() {
-		m.Active = types.BoolValue(account.GetActive())
+		m.Active = activeValue(account)
 	}
 	if m.CreatedAt.IsUnknown() {
 		m.CreatedAt = timestampValue(account.GetCreateTime())
@@ -288,78 +296,121 @@ func (r *ServiceAccountResource) setActive(ctx context.Context, name string, act
 	return r.client.Directory.DeactivateServiceAccount(ctx, &directoryv1alpha.DeactivateServiceAccountRequest{Name: &name})
 }
 
-func activationErrorMayBeAmbiguous(err error) bool {
-	//nolint:exhaustive // Unlisted Connect codes are definitive for this recovery decision.
-	switch connect.CodeOf(err) {
-	case connect.CodeCanceled, connect.CodeUnknown, connect.CodeDeadlineExceeded, connect.CodeInternal, connect.CodeUnavailable:
-		return true
-	default:
-		return false
-	}
-}
-
-// recoverServiceAccountResponse reads the account when a mutating RPC returns
-// an unusable response. It also reconciles ambiguous RPC errors when the
-// requested activation state reached the service despite the error.
+// recoverServiceAccountResponse reads the account after a successful update
+// returned the unusable response described by responseErr. The read may be
+// served by a replica that lags the writer, so callers use it only for
+// attributes that nothing else has confirmed.
 func (r *ServiceAccountResource) recoverServiceAccountResponse(
 	ctx context.Context,
 	name string,
-	account *directoryv1alpha.ServiceAccount,
-	rpcErr error,
-	desiredActive *bool,
+	responseErr error,
 ) (*directoryv1alpha.ServiceAccount, error) {
-	if rpcErr != nil && !activationErrorMayBeAmbiguous(rpcErr) {
-		return nil, rpcErr
+	readBack, readErr := readBackServiceAccount(ctx, r.readBackPolicy, func(readCtx context.Context) (*directoryv1alpha.ServiceAccount, error) {
+		return r.client.Directory.GetServiceAccount(readCtx, &directoryv1alpha.GetServiceAccountRequest{Name: &name})
+	}, nil)
+	if readErr != nil {
+		return nil, fmt.Errorf("the mutation response was invalid (%w) and the subsequent read failed: %w", responseErr, readErr)
+	}
+	var readModel ServiceAccountResourceModel
+	if err := readModel.setFromProto(readBack); err != nil {
+		return nil, fmt.Errorf("the mutation response was invalid (%w) and the subsequent read returned an invalid service account: %w", responseErr, err)
+	}
+	return readBack, nil
+}
+
+// activationResult describes a lifecycle RPC that returned without an error.
+type activationResult struct {
+	// response is the lifecycle response when it is a valid account that
+	// reports its activation state. It is the writer's view of the account.
+	response *directoryv1alpha.ServiceAccount
+	// readBack is a read that reported the requested state after the RPC
+	// returned an unusable response. It may lag the writer for every other
+	// attribute.
+	readBack *directoryv1alpha.ServiceAccount
+	// unapplied explains why the requested state is not confirmed. It is nil
+	// when the change was applied.
+	unapplied error
+}
+
+// applyActive sends the lifecycle RPC for desiredActive. Only the writer can
+// confirm the change, so a failed RPC is never recovered by a read, and a
+// response that reports the opposite state is final. A read is consulted only
+// after a successful RPC whose response is unusable, and must then report the
+// requested state for the account identified by uid, when uid is known.
+func (r *ServiceAccountResource) applyActive(
+	ctx context.Context,
+	name, uid string,
+	desiredActive bool,
+) (activationResult, error) {
+	response, err := r.setActive(ctx, name, desiredActive)
+	if err != nil {
+		// A read cannot show whether a failed write was applied, because a
+		// replica may still report the requested state from an earlier change.
+		return activationResult{}, err
 	}
 
 	var responseModel ServiceAccountResourceModel
-	responseErr := responseModel.setFromProto(account)
-	if rpcErr == nil && responseErr == nil && (desiredActive == nil || account.GetActive() == *desiredActive) {
-		return account, nil
+	responseErr := responseModel.setFromProto(response)
+	if responseErr == nil && !response.HasActive() {
+		responseErr = fmt.Errorf("service account activation state is missing")
 	}
-	if responseErr == nil && desiredActive != nil && account.GetActive() != *desiredActive {
-		responseErr = fmt.Errorf("response reported active=%t instead of active=%t", account.GetActive(), *desiredActive)
+	if responseErr == nil {
+		result := activationResult{response: response}
+		if response.GetActive() != desiredActive {
+			result.unapplied = fmt.Errorf("its response reported active=%t", response.GetActive())
+		}
+		return result, nil
 	}
 
-	var ready serviceAccountReady
-	if desiredActive != nil {
-		ready = func(account *directoryv1alpha.ServiceAccount) bool {
-			return account != nil && account.GetActive() == *desiredActive
-		}
+	ready := func(account *directoryv1alpha.ServiceAccount) bool {
+		var readModel ServiceAccountResourceModel
+		return readModel.setFromProto(account) == nil &&
+			(uid == "" || account.GetUid() == uid) &&
+			account.HasActive() && account.GetActive() == desiredActive
 	}
 	readBack, readErr := readBackServiceAccount(ctx, r.readBackPolicy, func(readCtx context.Context) (*directoryv1alpha.ServiceAccount, error) {
 		return r.client.Directory.GetServiceAccount(readCtx, &directoryv1alpha.GetServiceAccountRequest{Name: &name})
 	}, ready)
 	if readErr != nil {
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
-		return nil, fmt.Errorf("the mutation response was invalid (%w) and the subsequent read failed: %w", responseErr, readErr)
+		return activationResult{unapplied: fmt.Errorf("its response was unusable (%w) and the subsequent read failed (%w), so the change is unconfirmed", responseErr, readErr)}, nil
 	}
-	if err := responseModel.setFromProto(readBack); err != nil {
-		if rpcErr != nil {
-			return nil, rpcErr
-		}
-		return nil, fmt.Errorf("the mutation response was invalid (%w) and the subsequent read returned an invalid service account: %w", responseErr, err)
+	// The read-back hands back its last snapshot when the window closes, so a
+	// snapshot that never reported the requested state is not a confirmation.
+	if !ready(readBack) {
+		return activationResult{unapplied: fmt.Errorf("its response was unusable (%w) and no read reported active=%t within %s, so the change is unconfirmed", responseErr, desiredActive, r.readBackPolicy.timeout)}, nil
 	}
-	if rpcErr != nil && (desiredActive == nil || readBack.GetActive() != *desiredActive) {
-		return nil, rpcErr
-	}
-	return readBack, nil
+	return activationResult{readBack: readBack}, nil
 }
 
-func (r *ServiceAccountResource) applyActive(
-	ctx context.Context,
-	account *directoryv1alpha.ServiceAccount,
-	desiredActive bool,
-) (*directoryv1alpha.ServiceAccount, bool, error) {
-	name := account.GetName()
-	updated, rpcErr := r.setActive(ctx, name, desiredActive)
-	updated, err := r.recoverServiceAccountResponse(ctx, name, updated, rpcErr, &desiredActive)
-	if err != nil {
-		return account, false, err
+// setActivationResult records what the lifecycle RPC sent by Create confirmed.
+// The account that came back replaces the other attributes only when the
+// create response did not confirm them, and never the display name, which the
+// successful create confirmed.
+func (m *ServiceAccountResourceModel) setActivationResult(result activationResult, desiredActive, createConfirmed bool) error {
+	observed := result.response
+	if observed == nil {
+		observed = result.readBack
 	}
-	return updated, updated.GetActive() == desiredActive, nil
+	if observed == nil {
+		return nil
+	}
+	if !createConfirmed {
+		displayName := m.DisplayName
+		if err := m.setFromProto(observed); err != nil {
+			return err
+		}
+		m.DisplayName = displayName
+	}
+	// A successful RPC confirms the requested state unless its response, which
+	// is the writer's own report, says otherwise.
+	m.Active = types.BoolValue(desiredActive)
+	if result.response != nil {
+		m.Active = types.BoolValue(result.response.GetActive())
+	}
+	if observed.HasUpdateTime() {
+		m.UpdatedAt = timestampValue(observed.GetUpdateTime())
+	}
+	return nil
 }
 
 func (r *ServiceAccountResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -374,8 +425,19 @@ func (r *ServiceAccountResource) Create(ctx context.Context, req resource.Create
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
 	}
+	plannedDisplayName := data.DisplayName
 	responseErr := data.setFromProto(account)
 	responseValid := responseErr == nil
+	// Only the create response is the writer's view of the new account. The
+	// recovery read below may lag it, for example by still reporting an account
+	// that this one replaces, so it confirms neither the UID nor the
+	// activation state.
+	createdUID := ""
+	createdActive := types.BoolNull()
+	if responseValid {
+		createdUID = data.UID.ValueString()
+		createdActive = data.Active
+	}
 	if !responseValid {
 		name := fmt.Sprintf("organizations/%s/serviceAccounts/%s", data.OrganizationID.ValueString(), data.ID.ValueString())
 		readBack, readErr := readBackCreated(ctx, r.readBackPolicy, "service account", func(readCtx context.Context) (*directoryv1alpha.ServiceAccount, error) {
@@ -383,7 +445,10 @@ func (r *ServiceAccountResource) Create(ctx context.Context, req resource.Create
 		})
 		if readErr == nil {
 			if recoveryErr := data.setFromProto(readBack); recoveryErr == nil {
-				account = readBack
+				// The successful create confirms the planned display name.
+				if !plannedDisplayName.IsUnknown() {
+					data.DisplayName = plannedDisplayName
+				}
 				responseValid = true
 			} else {
 				responseErr = fmt.Errorf("create response was invalid (%w) and the subsequent read returned an invalid service account (%w)", responseErr, recoveryErr)
@@ -414,11 +479,16 @@ func (r *ServiceAccountResource) Create(ctx context.Context, req resource.Create
 		}
 	}
 
-	if activeIsConfigured(config.Active) && account.GetActive() != config.Active.ValueBool() {
-		name := account.GetName()
+	// The lifecycle RPC is skipped only when the create response itself reports
+	// the configured state. A read or an unset field cannot show that it holds.
+	if activeIsConfigured(config.Active) && !createdActive.Equal(config.Active) {
+		name := data.Name.ValueString()
 		desiredActive := config.Active.ValueBool()
-		account, applied, updateErr := r.applyActive(ctx, account, desiredActive)
-		if stateErr := data.setFromProto(account); stateErr != nil {
+		result, updateErr := r.applyActive(ctx, name, createdUID, desiredActive)
+		// Until the writer confirms a change, the saved activation state is what
+		// the create response reported, or null when it reported none.
+		data.Active = createdActive
+		if stateErr := data.setActivationResult(result, desiredActive, createdUID != ""); stateErr != nil {
 			resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid service account after changing its activation state: %s.", stateErr))
 			return
 		}
@@ -437,14 +507,14 @@ func (r *ServiceAccountResource) Create(ctx context.Context, req resource.Create
 			)
 			return
 		}
-		if !applied {
+		if result.unapplied != nil {
 			resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 			if resp.Diagnostics.HasError() {
 				return
 			}
 			resp.Diagnostics.AddError(
 				"Unable to Set Service Account Activation State",
-				fmt.Sprintf("The Directory API created %q but did not apply active=%t. Terraform saved the account in state, but this error marks it as tainted. To preserve its UID, run `terraform untaint <resource-address>`; the next `terraform apply` will retry the activation change in place instead of deleting and recreating the account.", name, desiredActive),
+				fmt.Sprintf("The Directory API created %q but did not apply active=%t: %s. Terraform saved the account in state, but this error marks it as tainted. To preserve its UID, run `terraform untaint <resource-address>`; the next `terraform apply` will retry the activation change in place instead of deleting and recreating the account.", name, desiredActive, result.unapplied),
 			)
 			return
 		}
@@ -485,7 +555,17 @@ func (r *ServiceAccountResource) Update(ctx context.Context, req resource.Update
 	}
 	name := state.Name.ValueString()
 	updateDisplayName := !plan.DisplayName.Equal(state.DisplayName) && !plan.DisplayName.IsUnknown()
+	updateActive := activeIsConfigured(config.Active) && activeIsConfigured(plan.Active) && !plan.Active.Equal(state.Active)
 
+	// confirmed is saved when a later step fails. It starts from the prior state
+	// and only takes values that the writer confirms during this apply. Reads
+	// never feed it, because a replica may lag the writer in either direction.
+	confirmed := state
+
+	// account resolves the attributes that the plan left unknown. A planned
+	// activation change resolves them from the lifecycle RPC, so the account is
+	// read here only when no such change follows: a read that fails or lags
+	// must not keep the lifecycle RPC from being sent.
 	var account *directoryv1alpha.ServiceAccount
 	var err error
 	if updateDisplayName {
@@ -500,32 +580,44 @@ func (r *ServiceAccountResource) Update(ctx context.Context, req resource.Update
 			coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 			return
 		}
-		account, err = r.recoverServiceAccountResponse(ctx, name, account, nil, nil)
-	} else {
+		// The successful RPC confirms the display name even when its response
+		// is unusable. A field that the response leaves unset confirms nothing,
+		// so it keeps its prior value.
+		confirmed.DisplayName = plan.DisplayName
+		var updatedModel ServiceAccountResourceModel
+		responseErr := updatedModel.setFromProto(account)
+		switch {
+		case responseErr == nil:
+			if account.HasActive() {
+				confirmed.Active = updatedModel.Active
+			}
+			if account.HasUpdateTime() {
+				confirmed.UpdatedAt = updatedModel.UpdatedAt
+			}
+		case !updateActive:
+			account, err = r.recoverServiceAccountResponse(ctx, name, responseErr)
+		}
+	} else if !updateActive {
 		// The read resolves computed values that Terraform marks unknown during
 		// an update, even when all configured values resolve to a no-op.
 		account, err = r.client.Directory.GetServiceAccount(ctx, &directoryv1alpha.GetServiceAccountRequest{Name: &name})
 	}
 	if err != nil {
+		// A display-name update may already have succeeded.
+		resp.Diagnostics.Append(resp.State.Set(ctx, &confirmed)...)
+		if resp.Diagnostics.HasError() {
+			return
+		}
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
 	}
-	var confirmed ServiceAccountResourceModel
-	if err := confirmed.setFromProto(account); err != nil {
-		resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid service account after update: %s.", err))
-		return
-	}
 
-	updateActive := activeIsConfigured(config.Active) && activeIsConfigured(plan.Active) && !plan.Active.Equal(state.Active)
-	if updateActive && account.GetActive() != plan.Active.ValueBool() {
+	// A planned activation change is always sent. No read can show that it is
+	// unnecessary, because a replica may already report the planned value from
+	// an earlier change.
+	if updateActive {
 		desiredActive := plan.Active.ValueBool()
-		var applied bool
-		var updateErr error
-		account, applied, updateErr = r.applyActive(ctx, account, desiredActive)
-		if stateErr := confirmed.setFromProto(account); stateErr != nil {
-			resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid service account after changing its activation state: %s.", stateErr))
-			return
-		}
+		result, updateErr := r.applyActive(ctx, name, confirmed.UID.ValueString(), desiredActive)
 		if updateErr != nil {
 			// A display-name update may already have succeeded. Persist the latest
 			// confirmed representation before reporting the lifecycle failure.
@@ -536,13 +628,21 @@ func (r *ServiceAccountResource) Update(ctx context.Context, req resource.Update
 			coreweave.HandleAPIError(ctx, updateErr, &resp.Diagnostics)
 			return
 		}
-		if !applied {
+		if result.unapplied != nil {
+			if result.response != nil {
+				// The response is the writer's own report of the activation state.
+				confirmed.Active = types.BoolValue(result.response.GetActive())
+			}
 			resp.Diagnostics.Append(resp.State.Set(ctx, &confirmed)...)
 			if resp.Diagnostics.HasError() {
 				return
 			}
-			resp.Diagnostics.AddError("Unexpected API Response", "The Directory API did not apply the requested service account activation state.")
+			resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API did not apply the requested service account activation state: %s.", result.unapplied))
 			return
+		}
+		account = result.response
+		if account == nil {
+			account = result.readBack
 		}
 	}
 	// Successful updates must preserve every known planned value. API responses

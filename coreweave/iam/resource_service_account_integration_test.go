@@ -42,23 +42,49 @@ type serviceAccountTestServer struct {
 	activates   int
 	deactivates int
 
-	emptyCreateResponse      bool
-	emptyCreateResponseUID   bool
-	emptyNextGetResponse     bool
-	notFoundGetResponses     int
-	staleActiveGetResponses  int
-	staleActiveValue         bool
-	emptyUpdateResponse      bool
-	emptyActivationResponse  bool
-	notFoundOnNextUpdateCall bool
-	failActivationChange     bool
-	ignoreActivationChange   bool
+	emptyCreateResponse       bool
+	emptyCreateResponseUID    bool
+	emptyCreateResponseActive bool
+	emptyNextGetResponse      bool
+	notFoundGetResponses      int
+	staleActiveGetResponses   int
+	staleActiveValue          bool
+	frozenReplica             map[string]*directoryv1alpha.ServiceAccount
+	frozenReplicaGetResponses int
+	emptyUpdateResponse       bool
+	emptyActivationResponse   bool
+	notFoundOnNextUpdateCall  bool
+	failActivationChange      bool
+	ignoreActivationChange    bool
+	cancelDeactivations       bool
 }
 
 type planCheckFunc func()
 
 func (check planCheckFunc) CheckPlan(_ context.Context, _ plancheck.CheckPlanRequest, _ *plancheck.CheckPlanResponse) {
 	check()
+}
+
+// savedStateCheck fails unless the state saved by the previous apply holds
+// want for attribute. It only sees that state in a plan made without a
+// refresh, so use it as a PostApplyPreRefresh check.
+type savedStateCheck struct {
+	attribute string
+	want      any
+}
+
+func (check savedStateCheck) CheckPlan(_ context.Context, request plancheck.CheckPlanRequest, response *plancheck.CheckPlanResponse) {
+	for _, change := range request.Plan.ResourceChanges {
+		if change.Address != serviceAccountResourceAddress {
+			continue
+		}
+		saved, _ := change.Change.Before.(map[string]any)
+		if got := saved[check.attribute]; got != check.want {
+			response.Error = fmt.Errorf("the previous apply saved %s=%#v in state, want %#v", check.attribute, got, check.want)
+		}
+		return
+	}
+	response.Error = fmt.Errorf("%s is missing from the plan", serviceAccountResourceAddress)
 }
 
 // Recovery tests retry quickly so that only the recovery window differs
@@ -139,6 +165,10 @@ func (s *serviceAccountTestServer) CreateServiceAccount(_ context.Context, reque
 		s.emptyCreateResponseUID = false
 		response.Uid = nil
 	}
+	if s.emptyCreateResponseActive {
+		s.emptyCreateResponseActive = false
+		response.Active = nil
+	}
 	return response, nil
 }
 
@@ -152,6 +182,14 @@ func (s *serviceAccountTestServer) GetServiceAccount(_ context.Context, request 
 	if s.emptyNextGetResponse {
 		s.emptyNextGetResponse = false
 		return nil, nil
+	}
+	if s.frozenReplicaGetResponses > 0 {
+		s.frozenReplicaGetResponses--
+		account, exists := s.frozenReplica[request.GetName()]
+		if !exists {
+			return nil, connect.Errorf(connect.CodeNotFound, "service account not found")
+		}
+		return cloneServiceAccount(account), nil
 	}
 
 	account, exists := s.accounts[request.GetName()]
@@ -215,6 +253,13 @@ func (s *serviceAccountTestServer) changeServiceAccountActivation(name string, a
 		s.ignoreActivationChange = false
 		return cloneServiceAccount(account), nil
 	}
+	if s.cancelDeactivations && !active {
+		// The write never commits, but the next read is served by a replica
+		// that still reports an earlier deactivation.
+		s.staleActiveGetResponses = 1
+		s.staleActiveValue = false
+		return nil, connect.Errorf(connect.CodeCanceled, "deactivation write canceled")
+	}
 	account.Active = proto.Bool(active)
 	account.UpdateTime = timestamppb.Now()
 	if active {
@@ -266,6 +311,21 @@ func (s *serviceAccountTestServer) checkActivationCounts(activates, deactivates 
 		defer s.mu.Unlock()
 		if s.activates != activates || s.deactivates != deactivates {
 			return fmt.Errorf("expected %d activate and %d deactivate calls, got %d and %d", activates, deactivates, s.activates, s.deactivates)
+		}
+		return nil
+	}
+}
+
+// checkActive reports the activation state held by the writer, which reads
+// from a stale replica cannot change.
+func (s *serviceAccountTestServer) checkActive(expected bool) tfresource.TestCheckFunc {
+	return func(*terraform.State) error {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for name, account := range s.accounts {
+			if account.GetActive() != expected {
+				return fmt.Errorf("expected remote service account %q to have active=%t, got %t", name, expected, account.GetActive())
+			}
 		}
 		return nil
 	}
@@ -340,6 +400,12 @@ func (s *serviceAccountTestServer) returnEmptyCreateResponseUID() {
 	s.emptyCreateResponseUID = true
 }
 
+func (s *serviceAccountTestServer) returnEmptyCreateResponseActive() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.emptyCreateResponseActive = true
+}
+
 func (s *serviceAccountTestServer) returnEmptyNextGetResponse() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -357,6 +423,23 @@ func (s *serviceAccountTestServer) returnStaleActiveOnNextGets(count int, active
 	defer s.mu.Unlock()
 	s.staleActiveGetResponses = count
 	s.staleActiveValue = active
+}
+
+// freezeReplica records the current accounts as the view of a read replica
+// that stops following the writer.
+func (s *serviceAccountTestServer) freezeReplica() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.frozenReplica = make(map[string]*directoryv1alpha.ServiceAccount, len(s.accounts))
+	for name, account := range s.accounts {
+		s.frozenReplica[name] = cloneServiceAccount(account)
+	}
+}
+
+func (s *serviceAccountTestServer) returnFrozenReplicaOnNextGets(count int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.frozenReplicaGetResponses = count
 }
 
 func (s *serviceAccountTestServer) returnEmptyUpdateResponse() {
@@ -387,6 +470,15 @@ func (s *serviceAccountTestServer) ignoreNextActivationChange() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.ignoreActivationChange = true
+}
+
+// cancelDeactivationsAndReturnStaleRead fails every deactivation with an
+// ambiguous error before it commits, and makes the read that follows each
+// failure report the account as inactive.
+func (s *serviceAccountTestServer) cancelDeactivationsAndReturnStaleRead() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.cancelDeactivations = true
 }
 
 func startServiceAccountTestServer(t *testing.T) (*serviceAccountTestServer, *httptest.Server) {
@@ -711,6 +803,26 @@ func TestServiceAccountResourcePreservesDisplayNameWhenActivationFails(t *testin
 	})
 }
 
+func TestServiceAccountResourceReturnsErrorWhenDeactivationIsUnconfirmed(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	inactive := serviceAccountTestConfigWithActive(server.URL, "Write failure", false)
+	active := serviceAccountTestConfigWithActive(server.URL, "Write failure", true)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: providerFactoriesWithReadBackTimeout(100 * time.Millisecond),
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: inactive},
+			{Config: active},
+			{
+				Config:      inactive,
+				PreConfig:   service.cancelDeactivationsAndReturnStaleRead,
+				ExpectError: regexp.MustCompile("deactivation write canceled"),
+			},
+		},
+	})
+}
+
 func TestServiceAccountResourceCorrectsManagedActivationDrift(t *testing.T) {
 	service, server := startServiceAccountTestServer(t)
 	config := serviceAccountTestConfigWithActive(server.URL, "Managed drift", true)
@@ -813,6 +925,97 @@ func TestServiceAccountResourceDoesNotApplyUnplannedActivationDrift(t *testing.T
 	})
 }
 
+func TestServiceAccountResourceHonorsPlannedDeactivation(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	inactive := serviceAccountTestConfigWithActive(server.URL, "Replica lag", false)
+	active := serviceAccountTestConfigWithActive(server.URL, "Replica lag", true)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: inactive},
+			{Config: active},
+			{
+				Config: inactive,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(serviceAccountResourceAddress, plancheck.ResourceActionUpdate),
+					planCheckFunc(func() { service.returnStaleActiveOnNextGets(1, false) }),
+				}},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "active", "false"),
+					service.checkActivationCounts(1, 2),
+				),
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceDeactivatesWhenReplicaReadFails(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	active := serviceAccountTestConfigWithActive(server.URL, "Replica lag", true)
+	inactive := serviceAccountTestConfigWithActive(server.URL, "Replica lag", false)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: active},
+			{
+				Config: inactive,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(serviceAccountResourceAddress, plancheck.ResourceActionUpdate),
+					// The writer holds the account, but no read finds it during the apply.
+					planCheckFunc(func() { service.returnNotFoundOnNextGets(1000) }),
+				}},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "active", "false"),
+					service.checkActivationCounts(0, 1),
+					service.checkActive(false),
+					// The replica catches up before the test harness refreshes.
+					func(*terraform.State) error { service.returnNotFoundOnNextGets(0); return nil },
+				),
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceDeactivatesAfterEmptyUpdateResponseWhenReplicaReadFails(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	initial := serviceAccountTestConfigWithActive(server.URL, "Initial", true)
+	updated := serviceAccountTestConfigWithActive(server.URL, "Updated", false)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: providerFactoriesWithReadBackTimeout(20 * time.Millisecond),
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: initial},
+			{
+				Config: updated,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(serviceAccountResourceAddress, plancheck.ResourceActionUpdate),
+					planCheckFunc(func() {
+						// The rename succeeds with an empty response, and no read
+						// finds the account during the apply.
+						service.returnEmptyUpdateResponse()
+						service.returnNotFoundOnNextGets(1000)
+					}),
+				}},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "display_name", "Updated"),
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "active", "false"),
+					service.checkUpdateCount(1),
+					service.checkActivationCounts(0, 1),
+					service.checkActive(false),
+					service.checkUpdatedAtMatchesRemote(serviceAccountResourceAddress),
+					// The replica catches up before the test harness refreshes.
+					func(*terraform.State) error { service.returnNotFoundOnNextGets(0); return nil },
+				),
+			},
+		},
+	})
+}
+
 func TestServiceAccountResourcePreservesPlannedDisplayNameDuringActivation(t *testing.T) {
 	service, server := startServiceAccountTestServer(t)
 	initial := serviceAccountTestConfigWithActive(server.URL, "Planned display name", true)
@@ -835,6 +1038,361 @@ func TestServiceAccountResourcePreservesPlannedDisplayNameDuringActivation(t *te
 					service.checkActivationCounts(0, 1),
 					service.checkUpdatedAtMatchesRemote(serviceAccountResourceAddress),
 				),
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceCreateDeactivatesWhenCreateReadBackIsStale(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	config := serviceAccountTestConfigWithActive(server.URL, "Replaced while inactive", false)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				Config: config,
+				Taint:  []string{serviceAccountResourceAddress},
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(serviceAccountResourceAddress, plancheck.ResourceActionDestroyBeforeCreate),
+					planCheckFunc(func() {
+						// The read that recovers the empty create response still
+						// reports the inactive account that is being replaced.
+						service.freezeReplica()
+						service.returnFrozenReplicaOnNextGets(1)
+						service.returnEmptyCreateResponse()
+					}),
+				}},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "active", "false"),
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "uid", "c4f985e4-a2f0-44f8-937e-000000000002"),
+					service.checkCreateCount(2),
+					service.checkActivationCounts(0, 2),
+					service.checkActive(false),
+				),
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceCreateDeactivatesWhenCreateResponseOmitsActive(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	service.returnEmptyCreateResponseActive()
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{{
+			Config: serviceAccountTestConfigWithActive(server.URL, "Unreported activation state", false),
+			Check: tfresource.ComposeAggregateTestCheckFunc(
+				tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "active", "false"),
+				service.checkActivationCounts(0, 1),
+				service.checkActive(false),
+			),
+		}},
+	})
+}
+
+func TestServiceAccountResourceDoesNotAssumeUnreportedActivationState(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	service.returnEmptyCreateResponseActive()
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{{
+			Config: serviceAccountTestConfig(server.URL, "Unreported activation state"),
+			Check: tfresource.ComposeAggregateTestCheckFunc(
+				tfresource.TestCheckNoResourceAttr(serviceAccountResourceAddress, "active"),
+				service.checkActivationCounts(0, 0),
+				service.checkActive(true),
+			),
+		}},
+	})
+}
+
+func TestServiceAccountResourceRejectsUnappliedDeactivationDespiteStaleRead(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	inactive := serviceAccountTestConfigWithActive(server.URL, "Unapplied deactivation", false)
+	active := serviceAccountTestConfigWithActive(server.URL, "Unapplied deactivation", true)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: inactive},
+			{Config: active},
+			{
+				Config: inactive,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(serviceAccountResourceAddress, plancheck.ResourceActionUpdate),
+					planCheckFunc(func() {
+						// The response reports that the account is still active, while
+						// every read still reports the earlier deactivation.
+						service.ignoreNextActivationChange()
+						service.returnStaleActiveOnNextGets(2, false)
+					}),
+				}},
+				ExpectError: regexp.MustCompile(`did not apply the requested service account activation\s+state`),
+			},
+			{
+				Config:             inactive,
+				PreConfig:          func() { service.returnStaleActiveOnNextGets(0, false) },
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PostApplyPreRefresh: []plancheck.PlanCheck{
+					savedStateCheck{attribute: "active", want: true},
+					plancheck.ExpectResourceAction(serviceAccountResourceAddress, plancheck.ResourceActionUpdate),
+				}},
+			},
+			{
+				Config: inactive,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "active", "false"),
+					service.checkActivationCounts(1, 2),
+					service.checkActive(false),
+				),
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceCreateRejectsUnappliedDeactivationDespiteStaleRead(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	service.ignoreNextActivationChange()
+	service.returnStaleActiveOnNextGets(1, false)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{{
+			Config:      serviceAccountTestConfigWithActive(server.URL, "Unapplied deactivation", false),
+			ExpectError: regexp.MustCompile(`(?s)created.*did not apply active=false.*terraform untaint.*retry.*in place`),
+		}},
+	})
+}
+
+func TestServiceAccountResourceCreateActivationReadBackIgnoresReplacedAccount(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	config := serviceAccountTestConfigWithActive(server.URL, "Replaced while inactive", false)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: providerFactoriesWithReadBackTimeout(5 * time.Second),
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				Config: config,
+				Taint:  []string{serviceAccountResourceAddress},
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					planCheckFunc(func() {
+						// The read that recovers the empty deactivation response still
+						// reports the inactive account that is being replaced.
+						service.freezeReplica()
+						service.returnFrozenReplicaOnNextGets(1)
+						service.returnEmptyActivationResponse()
+					}),
+				}},
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "active", "false"),
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "uid", "c4f985e4-a2f0-44f8-937e-000000000002"),
+					service.checkUpdatedAtMatchesRemote(serviceAccountResourceAddress),
+					service.checkActivationCounts(0, 2),
+				),
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceKeepsActivationStateWhenDeactivationFails(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	inactive := serviceAccountTestConfigWithActive(server.URL, "Failed write", false)
+	active := serviceAccountTestConfigWithActive(server.URL, "Failed write", true)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: inactive},
+			{Config: active},
+			{
+				Config: inactive,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					planCheckFunc(func() {
+						// Any read during the apply still reports the earlier
+						// deactivation, which is also the planned value.
+						service.returnStaleActiveOnNextGets(1, false)
+						service.failNextActivationChange()
+					}),
+				}},
+				ExpectError: regexp.MustCompile("activation change denied"),
+			},
+			{
+				Config:             inactive,
+				PreConfig:          func() { service.returnStaleActiveOnNextGets(0, false) },
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PostApplyPreRefresh: []plancheck.PlanCheck{
+					savedStateCheck{attribute: "active", want: true},
+					plancheck.ExpectResourceAction(serviceAccountResourceAddress, plancheck.ResourceActionUpdate),
+				}},
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceKeepsActivationStateWhenDeactivationFailsAfterEmptyUpdateResponse(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	inactive := serviceAccountTestConfigWithActive(server.URL, "Initial", false)
+	active := serviceAccountTestConfigWithActive(server.URL, "Initial", true)
+	renamedInactive := serviceAccountTestConfigWithActive(server.URL, "Renamed", false)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: inactive},
+			{Config: active},
+			{
+				Config: renamedInactive,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					planCheckFunc(func() {
+						// The update response is empty, and any read during the apply
+						// still reports the earlier deactivation, which is also the
+						// planned value.
+						service.returnEmptyUpdateResponse()
+						service.returnStaleActiveOnNextGets(1, false)
+						service.failNextActivationChange()
+					}),
+				}},
+				ExpectError: regexp.MustCompile("activation change denied"),
+			},
+			{
+				Config:             renamedInactive,
+				PreConfig:          func() { service.returnStaleActiveOnNextGets(0, false) },
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PostApplyPreRefresh: []plancheck.PlanCheck{
+					savedStateCheck{attribute: "active", want: true},
+					savedStateCheck{attribute: "display_name", want: "Renamed"},
+				}},
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceKeepsDisplayNameWhenDeactivationFails(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	initial := serviceAccountTestConfigWithActive(server.URL, "Old name", true)
+	renamed := serviceAccountTestConfigWithActive(server.URL, "New name", true)
+	deactivated := serviceAccountTestConfigWithActive(server.URL, "New name", false)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: initial},
+			{Config: renamed, PreConfig: service.freezeReplica},
+			{
+				Config: deactivated,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					planCheckFunc(func() {
+						// Any read during the apply has not seen the rename.
+						service.returnFrozenReplicaOnNextGets(1)
+						service.failNextActivationChange()
+					}),
+				}},
+				ExpectError: regexp.MustCompile("activation change denied"),
+			},
+			{
+				Config:             deactivated,
+				PreConfig:          func() { service.returnFrozenReplicaOnNextGets(0) },
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PostApplyPreRefresh: []plancheck.PlanCheck{
+					savedStateCheck{attribute: "display_name", want: "New name"},
+				}},
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceKeepsUpdatedDisplayNameWhenActivationIsUnconfirmed(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	initial := serviceAccountTestConfigWithActive(server.URL, "Initial", true)
+	updated := serviceAccountTestConfigWithActive(server.URL, "Updated", false)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: providerFactoriesWithReadBackTimeout(20 * time.Millisecond),
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: initial},
+			{
+				Config: updated,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					planCheckFunc(func() {
+						// The rename is confirmed by its response. The deactivation
+						// response is empty, and the replica sees neither change
+						// before the read-back window closes.
+						service.freezeReplica()
+						service.returnFrozenReplicaOnNextGets(1000)
+						service.returnEmptyActivationResponse()
+					}),
+				}},
+				ExpectError: regexp.MustCompile(`did not apply the requested service account activation\s+state`),
+			},
+			{
+				// The replica still lags, so both plans still propose the changes.
+				Config:             updated,
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PostApplyPreRefresh: []plancheck.PlanCheck{
+					savedStateCheck{attribute: "display_name", want: "Updated"},
+					savedStateCheck{attribute: "active", want: true},
+				}},
+			},
+			{
+				Config:    updated,
+				PreConfig: func() { service.returnFrozenReplicaOnNextGets(0) },
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "display_name", "Updated"),
+					tfresource.TestCheckResourceAttr(serviceAccountResourceAddress, "active", "false"),
+					service.checkUpdateCount(1),
+					service.checkActivationCounts(0, 1),
+				),
+			},
+		},
+	})
+}
+
+func TestServiceAccountResourceKeepsUpdatedDisplayNameWhenUpdateReadBackFails(t *testing.T) {
+	service, server := startServiceAccountTestServer(t)
+	initial := serviceAccountTestConfig(server.URL, "Initial")
+	updated := serviceAccountTestConfig(server.URL, "Updated")
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: initial},
+			{
+				Config: updated,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					planCheckFunc(func() {
+						service.returnEmptyUpdateResponse()
+						service.returnEmptyNextGetResponse()
+					}),
+				}},
+				ExpectError: regexp.MustCompile(`mutation\s+response\s+was\s+invalid`),
+			},
+			{
+				Config:   updated,
+				PlanOnly: true,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PostApplyPreRefresh: []plancheck.PlanCheck{
+					savedStateCheck{attribute: "display_name", want: "Updated"},
+				}},
 			},
 		},
 	})
