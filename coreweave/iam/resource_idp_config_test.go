@@ -2,11 +2,14 @@ package iam
 
 import (
 	"encoding/pem"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	directoryv1alpha "buf.build/gen/go/coreweave/directory/protocolbuffers/go/coreweave/directory/v1alpha"
+	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
@@ -18,30 +21,66 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-func TestSAMLConfigSchema(t *testing.T) {
+func TestIDPConfigSchema(t *testing.T) {
 	t.Parallel()
 	response := &frameworkresource.SchemaResponse{}
-	NewSAMLConfigResource().Schema(t.Context(), frameworkresource.SchemaRequest{}, response)
+	NewIDPConfigResource().Schema(t.Context(), frameworkresource.SchemaRequest{}, response)
 	require.False(t, response.Diagnostics.HasError(), response.Diagnostics.Errors())
 	diagnostics := response.Schema.ValidateImplementation(t.Context())
 	require.False(t, diagnostics.HasError(), diagnostics.Errors())
 
-	for _, attribute := range []string{"organization_id", "active"} {
+	assert.ElementsMatch(t, []string{"organization_id", "name", "display_name", "active", "saml", "saml_service_provider"}, slices.Collect(maps.Keys(response.Schema.Attributes)))
+	for _, attribute := range []string{"organization_id", "active", "saml"} {
 		assert.True(t, response.Schema.Attributes[attribute].IsRequired(), attribute)
 	}
-	for _, attribute := range []string{"name", "display_name", "idp_type", "acs_url", "sp_entity_id"} {
+	for _, attribute := range []string{"name", "display_name", "saml_service_provider"} {
 		assert.True(t, response.Schema.Attributes[attribute].IsComputed(), attribute)
+		assert.False(t, response.Schema.Attributes[attribute].IsOptional(), attribute)
 	}
-	for _, attribute := range []string{"idp_entity_id", "sso_url", "metadata_url", "idp_security_certificate", "want_assertion_signed", "saml_group_sync_enabled"} {
-		assert.True(t, response.Schema.Attributes[attribute].IsOptional(), attribute)
+	// Terraform 1.5 through 1.8 cannot generate configuration for a
+	// configurable nested attribute with computed-only attributes, and 1.5
+	// and 1.6 crash on a computed-only nested attribute.
+	saml, ok := response.Schema.Attributes["saml"].(schema.SingleNestedAttribute)
+	require.True(t, ok, "saml must be a single nested attribute")
+	assert.ElementsMatch(t, []string{"idp_entity_id", "sso_url", "metadata_url", "idp_security_certificate", "want_assertion_signed", "saml_group_sync_enabled"}, slices.Collect(maps.Keys(saml.Attributes)))
+	for name, attribute := range saml.Attributes {
+		assert.True(t, attribute.IsOptional(), name)
 	}
+	serviceProvider, ok := response.Schema.Attributes["saml_service_provider"].(schema.ObjectAttribute)
+	require.True(t, ok, "saml_service_provider must be an object attribute")
+	assert.Equal(t, map[string]attr.Type{"acs_url": types.StringType, "sp_entity_id": types.StringType}, serviceProvider.AttributeTypes)
 	// Sensitive attributes are omitted from `terraform plan -generate-config-out`.
 	for name, attribute := range response.Schema.Attributes {
 		assert.False(t, attribute.IsSensitive(), name)
 	}
+	for name, attribute := range saml.Attributes {
+		assert.False(t, attribute.IsSensitive(), "saml."+name)
+	}
 }
 
-func TestSAMLConfigNotBlankValidator(t *testing.T) {
+func serviceProviderValues(t *testing.T, model IDPConfigResourceModel) (acsURL, spEntityID types.String) {
+	t.Helper()
+	require.False(t, model.SAMLServiceProvider.IsNull() || model.SAMLServiceProvider.IsUnknown(), "saml_service_provider must be known and not null")
+	attributes := model.SAMLServiceProvider.Attributes()
+	acsURL, ok := attributes["acs_url"].(types.String)
+	require.True(t, ok)
+	spEntityID, ok = attributes["sp_entity_id"].(types.String)
+	require.True(t, ok)
+	return acsURL, spEntityID
+}
+
+func TestIDPConfigConfigValidatorsTargetSAMLAttributes(t *testing.T) {
+	t.Parallel()
+	validators := NewIDPConfigResource().(frameworkresource.ResourceWithConfigValidators).ConfigValidators(t.Context())
+	require.Len(t, validators, 2)
+	assert.Contains(t, validators[0].Description(t.Context()), "saml.metadata_url")
+	assert.Contains(t, validators[0].Description(t.Context()), "saml.idp_entity_id")
+	for _, attribute := range []string{"saml.idp_entity_id", "saml.sso_url", "saml.idp_security_certificate"} {
+		assert.Contains(t, validators[1].Description(t.Context()), attribute)
+	}
+}
+
+func TestIDPConfigNotBlankValidator(t *testing.T) {
 	t.Parallel()
 	tests := map[string]struct {
 		value types.String
@@ -65,32 +104,34 @@ func TestSAMLConfigNotBlankValidator(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			response := &validator.StringResponse{}
-			notBlankValidator{}.ValidateString(t.Context(), validator.StringRequest{Path: path.Root("metadata_url"), ConfigValue: test.value}, response)
+			notBlankValidator{}.ValidateString(t.Context(), validator.StringRequest{Path: path.Root("saml").AtName("metadata_url"), ConfigValue: test.value}, response)
 			if !test.blank {
 				assert.False(t, response.Diagnostics.HasError(), response.Diagnostics.Errors())
 				return
 			}
 			require.Len(t, response.Diagnostics.Errors(), 1)
-			assert.Equal(t, "Attribute metadata_url must not be empty or contain only whitespace.", response.Diagnostics.Errors()[0].Detail())
+			assert.Equal(t, "Attribute saml.metadata_url must not be empty or contain only whitespace.", response.Diagnostics.Errors()[0].Detail())
 		})
 	}
 }
 
-func TestSAMLConfigMetadataUsesIAMNamespace(t *testing.T) {
+func TestIDPConfigMetadataUsesIAMNamespace(t *testing.T) {
 	t.Parallel()
 	response := &frameworkresource.MetadataResponse{}
-	NewSAMLConfigResource().Metadata(t.Context(), frameworkresource.MetadataRequest{ProviderTypeName: "coreweave"}, response)
-	assert.Equal(t, "coreweave_iam_saml_config", response.TypeName)
+	NewIDPConfigResource().Metadata(t.Context(), frameworkresource.MetadataRequest{ProviderTypeName: "coreweave"}, response)
+	assert.Equal(t, "coreweave_iam_idp_config", response.TypeName)
 }
 
-func TestSAMLConfigApplyRequest(t *testing.T) {
+func TestIDPConfigApplyRequest(t *testing.T) {
 	t.Parallel()
 
 	t.Run("metadata URL", func(t *testing.T) {
-		model := SAMLConfigResourceModel{
+		model := IDPConfigResourceModel{
 			OrganizationID: types.StringValue("a1b2c3"), Active: types.BoolValue(true),
-			MetadataURL:         normalizedString[urlNormalizer]("https://idp.example.com/metadata"),
-			WantAssertionSigned: types.BoolValue(true), SAMLGroupSyncEnabled: types.BoolValue(true),
+			SAML: &IDPConfigSAMLResourceModel{
+				MetadataURL:         normalizedString[urlNormalizer]("https://idp.example.com/metadata"),
+				WantAssertionSigned: types.BoolValue(true), SAMLGroupSyncEnabled: types.BoolValue(true),
+			},
 		}
 		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", true).GetIdpConfig()
 		require.NotNil(t, config)
@@ -103,11 +144,14 @@ func TestSAMLConfigApplyRequest(t *testing.T) {
 	})
 
 	t.Run("manual", func(t *testing.T) {
-		model := SAMLConfigResourceModel{
-			OrganizationID: types.StringValue("a1b2c3"), Active: types.BoolValue(false), MetadataURL: normalizedStringNull[urlNormalizer](),
-			IDPEntityID: normalizedString[urlNormalizer]("https://idp.example.com/entity"),
-			SSOURL:      normalizedString[urlNormalizer]("https://idp.example.com/sso"), IDPSecurityCertificate: normalizedString[certificateNormalizer]("certificate"),
-			WantAssertionSigned: types.BoolValue(false), SAMLGroupSyncEnabled: types.BoolValue(false),
+		model := IDPConfigResourceModel{
+			OrganizationID: types.StringValue("a1b2c3"), Active: types.BoolValue(false),
+			SAML: &IDPConfigSAMLResourceModel{
+				MetadataURL: normalizedStringNull[urlNormalizer](),
+				IDPEntityID: normalizedString[urlNormalizer]("https://idp.example.com/entity"),
+				SSOURL:      normalizedString[urlNormalizer]("https://idp.example.com/sso"), IDPSecurityCertificate: normalizedString[certificateNormalizer]("certificate"),
+				WantAssertionSigned: types.BoolValue(false), SAMLGroupSyncEnabled: types.BoolValue(false),
+			},
 		}
 		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", false).GetIdpConfig()
 		require.NotNil(t, config)
@@ -117,9 +161,19 @@ func TestSAMLConfigApplyRequest(t *testing.T) {
 		assert.Equal(t, "certificate", config.GetWorkforceSaml().GetIdpSecurityCertificate())
 		assert.Empty(t, config.GetWorkforceSaml().GetMetadataUrl())
 	})
+
+	t.Run("state without SAML settings", func(t *testing.T) {
+		model := IDPConfigResourceModel{OrganizationID: types.StringValue("a1b2c3"), Active: types.BoolValue(true)}
+		assert.False(t, model.hasProvisioningSettings())
+		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", true).GetIdpConfig()
+		require.NotNil(t, config.GetWorkforceSaml())
+		assert.Empty(t, config.GetWorkforceSaml().GetMetadataUrl())
+		assert.Empty(t, config.GetWorkforceSaml().GetIdpEntityId())
+		assert.False(t, config.GetWorkforceSaml().GetWantAssertionSigned())
+	})
 }
 
-func TestSAMLConfigSetFromProto(t *testing.T) {
+func TestIDPConfigSetFromProto(t *testing.T) {
 	t.Parallel()
 	config := &directoryv1alpha.IdpConfig{
 		Name: "organizations/a1b2c3/idpConfigs/saml", OrgId: "a1b2c3", DisplayName: "SAML SSO", Active: true,
@@ -129,46 +183,76 @@ func TestSAMLConfigSetFromProto(t *testing.T) {
 			WantAssertionSigned: true, SamlGroupSyncEnabled: true,
 		},
 	}
-	var model SAMLConfigResourceModel
+	var model IDPConfigResourceModel
 	require.NoError(t, model.setFromProto(config, "organizations/a1b2c3/idpConfigs/saml"))
 	assert.Equal(t, config.GetName(), model.Name.ValueString())
-	assert.Equal(t, "metadata", model.IDPType.ValueString())
-	assert.Equal(t, "https://idp.example.com/metadata", model.MetadataURL.ValueString())
-	assert.True(t, model.IDPEntityID.IsNull())
-	assert.True(t, model.SSOURL.IsNull())
-	assert.True(t, model.IDPSecurityCertificate.IsNull())
+	assert.Equal(t, "SAML SSO", model.DisplayName.ValueString())
+	require.NotNil(t, model.SAML)
+	assert.Equal(t, "https://idp.example.com/metadata", model.SAML.MetadataURL.ValueString())
+	acsURL, spEntityID := serviceProviderValues(t, model)
+	assert.Equal(t, "https://api.coreweave.com/saml/acs", acsURL.ValueString())
+	assert.Equal(t, "https://api.coreweave.com/saml/metadata", spEntityID.ValueString())
+	assert.True(t, model.SAML.IDPEntityID.IsNull())
+	assert.True(t, model.SAML.SSOURL.IsNull())
+	assert.True(t, model.SAML.IDPSecurityCertificate.IsNull())
 }
 
-func TestSAMLConfigSetFromProtoRejectsMismatchedName(t *testing.T) {
+// Delete copies the state model and overwrites the copy with the remote
+// settings, then compares the remote settings with the original.
+func TestIDPConfigSetFromProtoDoesNotModifyCopies(t *testing.T) {
 	t.Parallel()
-	var model SAMLConfigResourceModel
+	original := IDPConfigResourceModel{
+		SAML: &IDPConfigSAMLResourceModel{
+			MetadataURL: normalizedString[urlNormalizer]("https://idp.example.com/metadata"),
+		},
+		SAMLServiceProvider: samlServiceProvider(types.StringValue("https://api.coreweave.com/saml/acs"), types.StringNull()),
+	}
+	remote := original
+	require.NoError(t, remote.setFromProto(&directoryv1alpha.IdpConfig{
+		Name: "organizations/a1b2c3/idpConfigs/saml", Active: true,
+		WorkforceSaml: &directoryv1alpha.WorkforceSamlDetails{MetadataUrl: "https://rotated.example.com/metadata", AcsUrl: "https://api.coreweave.com/saml/acs/rotated"},
+	}, "organizations/a1b2c3/idpConfigs/saml"))
+	assert.Equal(t, "https://rotated.example.com/metadata", remote.SAML.MetadataURL.ValueString())
+	assert.Equal(t, "https://idp.example.com/metadata", original.SAML.MetadataURL.ValueString())
+	remoteACSURL, _ := serviceProviderValues(t, remote)
+	originalACSURL, _ := serviceProviderValues(t, original)
+	assert.Equal(t, "https://api.coreweave.com/saml/acs/rotated", remoteACSURL.ValueString())
+	assert.Equal(t, "https://api.coreweave.com/saml/acs", originalACSURL.ValueString())
+}
+
+func TestIDPConfigSetFromProtoRejectsMismatchedName(t *testing.T) {
+	t.Parallel()
+	var model IDPConfigResourceModel
 	require.ErrorContains(t, model.setFromProto(&directoryv1alpha.IdpConfig{Name: "organizations/z9y8x7/idpConfigs/saml"}, "organizations/a1b2c3/idpConfigs/saml"), "does not match")
 	require.ErrorContains(t, model.setFromProto(&directoryv1alpha.IdpConfig{}, "organizations/a1b2c3/idpConfigs/saml"), "does not match")
 	require.ErrorContains(t, model.setFromProto(nil, "organizations/a1b2c3/idpConfigs/saml"), "missing")
 }
 
-func TestSAMLConfigSetFromProtoWithoutSettingsIsUnprovisioned(t *testing.T) {
+func TestIDPConfigSetFromProtoWithoutSettingsIsUnprovisioned(t *testing.T) {
 	t.Parallel()
-	model := SAMLConfigResourceModel{
-		MetadataURL:         normalizedString[urlNormalizer]("https://idp.example.com/metadata"),
-		ACSURL:              types.StringValue("https://api.coreweave.com/saml/acs"),
-		IDPType:             types.StringValue("metadata"),
-		Active:              types.BoolValue(true),
-		WantAssertionSigned: types.BoolValue(true),
+	model := IDPConfigResourceModel{
+		Active: types.BoolValue(true),
+		SAML: &IDPConfigSAMLResourceModel{
+			MetadataURL:         normalizedString[urlNormalizer]("https://idp.example.com/metadata"),
+			WantAssertionSigned: types.BoolValue(true),
+		},
+		SAMLServiceProvider: samlServiceProvider(types.StringValue("https://api.coreweave.com/saml/acs"), types.StringValue("https://api.coreweave.com/saml/metadata")),
 	}
 	require.NoError(t, model.setFromProto(&directoryv1alpha.IdpConfig{Name: "organizations/a1b2c3/idpConfigs/saml"}, "organizations/a1b2c3/idpConfigs/saml"))
 	assert.False(t, model.Active.ValueBool())
-	assert.True(t, model.MetadataURL.IsNull())
-	assert.True(t, model.IDPEntityID.IsNull())
-	assert.True(t, model.SSOURL.IsNull())
-	assert.True(t, model.IDPSecurityCertificate.IsNull())
-	assert.True(t, model.IDPType.IsNull())
-	assert.True(t, model.ACSURL.IsNull())
-	assert.False(t, model.WantAssertionSigned.ValueBool())
+	require.NotNil(t, model.SAML)
+	assert.True(t, model.SAML.MetadataURL.IsNull())
+	assert.True(t, model.SAML.IDPEntityID.IsNull())
+	assert.True(t, model.SAML.SSOURL.IsNull())
+	assert.True(t, model.SAML.IDPSecurityCertificate.IsNull())
+	acsURL, spEntityID := serviceProviderValues(t, model)
+	assert.True(t, acsURL.IsNull())
+	assert.True(t, spEntityID.IsNull())
+	assert.False(t, model.SAML.WantAssertionSigned.ValueBool())
 	assert.False(t, model.hasProvisioningSettings())
 }
 
-func TestSAMLConfigSetFromApplied(t *testing.T) {
+func TestIDPConfigSetFromApplied(t *testing.T) {
 	t.Parallel()
 	const name = "organizations/a1b2c3/idpConfigs/saml"
 	metadata := &directoryv1alpha.IdpConfig{Name: name, Active: true, WorkforceSaml: &directoryv1alpha.WorkforceSamlDetails{MetadataUrl: "https://idp.example.com/metadata"}}
@@ -217,16 +301,16 @@ func TestSAMLConfigSetFromApplied(t *testing.T) {
 			requested: manual, response: with(manual, func(d *directoryv1alpha.WorkforceSamlDetails) { d.IdpSecurityCertificate = "rotated" }), err: "certificate does not match",
 		},
 		"want_assertion_signed mismatch": {
-			requested: metadata, response: with(metadata, func(d *directoryv1alpha.WorkforceSamlDetails) { d.WantAssertionSigned = true }), err: "want_assertion_signed",
+			requested: metadata, response: with(metadata, func(d *directoryv1alpha.WorkforceSamlDetails) { d.WantAssertionSigned = true }), err: "saml.want_assertion_signed",
 		},
 		"saml_group_sync_enabled mismatch": {
-			requested: manual, response: with(manual, func(d *directoryv1alpha.WorkforceSamlDetails) { d.SamlGroupSyncEnabled = true }), err: "saml_group_sync_enabled",
+			requested: manual, response: with(manual, func(d *directoryv1alpha.WorkforceSamlDetails) { d.SamlGroupSyncEnabled = true }), err: "saml.saml_group_sync_enabled",
 		},
 	}
 	for testName, test := range tests {
 		t.Run(testName, func(t *testing.T) {
 			t.Parallel()
-			var model SAMLConfigResourceModel
+			var model IDPConfigResourceModel
 			err := model.setFromApplied(test.response, test.requested)
 			if test.err == "" {
 				require.NoError(t, err)
@@ -235,22 +319,23 @@ func TestSAMLConfigSetFromApplied(t *testing.T) {
 			}
 			require.ErrorContains(t, err, test.err)
 			assert.True(t, model.Name.IsNull(), "an invalid response must not modify the model")
+			assert.Nil(t, model.SAML, "an invalid response must not modify the model")
+			assert.True(t, model.SAMLServiceProvider.IsNull(), "an invalid response must not modify the model")
 		})
 	}
 }
 
-func TestSAMLConfigServerDerivedURLsAreNotCarriedForward(t *testing.T) {
+func TestIDPConfigServerDerivedURLsAreNotCarriedForward(t *testing.T) {
 	t.Parallel()
 	response := &frameworkresource.SchemaResponse{}
-	NewSAMLConfigResource().Schema(t.Context(), frameworkresource.SchemaRequest{}, response)
-	for _, attribute := range []string{"acs_url", "sp_entity_id"} {
-		stringAttribute, ok := response.Schema.Attributes[attribute].(schema.StringAttribute)
-		require.True(t, ok, attribute)
-		assert.Empty(t, stringAttribute.PlanModifiers, attribute)
-	}
+	NewIDPConfigResource().Schema(t.Context(), frameworkresource.SchemaRequest{}, response)
+	serviceProvider, ok := response.Schema.Attributes["saml_service_provider"].(schema.ObjectAttribute)
+	require.True(t, ok)
+	assert.Empty(t, serviceProvider.PlanModifiers)
+	assert.Nil(t, serviceProvider.Default)
 }
 
-func TestSAMLConfigStringSemanticEquality(t *testing.T) {
+func TestIDPConfigStringSemanticEquality(t *testing.T) {
 	t.Parallel()
 	certificate := "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
 	body := make([]byte, 120)
@@ -307,7 +392,7 @@ func TestSAMLConfigStringSemanticEquality(t *testing.T) {
 	}
 }
 
-func TestSAMLConfigLockSerializesOrganization(t *testing.T) {
+func TestIDPConfigLockSerializesOrganization(t *testing.T) {
 	t.Parallel()
 	unlock := lockIDPConfig("organizations/lock01/idpConfigs/saml")
 	lockIDPConfig("organizations/lock02/idpConfigs/saml")()
@@ -325,7 +410,7 @@ func TestSAMLConfigLockSerializesOrganization(t *testing.T) {
 	<-acquired
 }
 
-func TestSAMLConfigCanonicalName(t *testing.T) {
+func TestIDPConfigCanonicalName(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, "organizations/a1b2c3/idpConfigs/saml", idpConfigName("a1b2c3"))
 	organizationID, err := parseIDPConfigName("organizations/a1b2c3/idpConfigs/saml")

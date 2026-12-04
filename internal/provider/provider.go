@@ -251,7 +251,7 @@ func (p *CoreweaveProvider) Resources(ctx context.Context) []func() resource.Res
 		iam.NewAccessPolicyResource,
 		iam.NewOIDCTrustConfigResource,
 		iam.NewServiceAccountResource,
-		iam.NewSAMLConfigResource,
+		iam.NewIDPConfigResource,
 		containerregistry.NewNamespaceResource,
 		containerregistry.NewAccessConfigurationResource,
 		containerregistry.NewLifecyclePolicyResource,
