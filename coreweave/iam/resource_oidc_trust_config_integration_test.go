@@ -17,7 +17,10 @@ import (
 	"connectrpc.com/connect/v2/connecthttp"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
+	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
+	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/emptypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -376,7 +379,13 @@ func TestOIDCTrustConfigResourcePreservesCELFormattingNormalizedByAPI(t *testing
 		Steps: []tfresource.TestStep{
 			{
 				Config: initial,
-				Check:  tfresource.TestCheckResourceAttr(oidcTrustConfigResourceAddress, "cel", initialCEL),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(
+						oidcTrustConfigResourceAddress,
+						tfjsonpath.New("cel"),
+						knownvalue.StringExact(initialCEL),
+					),
+				},
 			},
 			{
 				Config:   initial,
@@ -384,10 +393,44 @@ func TestOIDCTrustConfigResourcePreservesCELFormattingNormalizedByAPI(t *testing
 			},
 			{
 				Config: updated,
-				Check:  tfresource.TestCheckResourceAttr(oidcTrustConfigResourceAddress, "cel", updatedCEL),
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(
+						oidcTrustConfigResourceAddress,
+						tfjsonpath.New("cel"),
+						knownvalue.StringExact(updatedCEL),
+					),
+				},
 			},
 			{
 				Config:   updated,
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
+func TestOIDCTrustConfigResourcePreservesUnicodeWhitespaceTrimmedByAPI(t *testing.T) {
+	service, server := startOIDCTrustConfigTestServer(t)
+	service.trimCELWhitespace()
+	cel := "true\u00a0"
+	config := oidcTrustConfigTestConfig(server.URL, "", cel, "8d39f431-715c-4c6c-916a-849292f97920")
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{
+				Config: config,
+				ConfigStateChecks: []statecheck.StateCheck{
+					statecheck.ExpectKnownValue(
+						oidcTrustConfigResourceAddress,
+						tfjsonpath.New("cel"),
+						knownvalue.StringExact(cel),
+					),
+				},
+			},
+			{
+				Config:   config,
 				PlanOnly: true,
 			},
 		},
@@ -623,6 +666,30 @@ func TestOIDCTrustConfigResourceAcceptsUnicodeByCodePointLength(t *testing.T) {
 	})
 }
 
+func TestOIDCTrustConfigResourceRejectsWhitespaceOnlyCELUpdate(t *testing.T) {
+	service, server := startOIDCTrustConfigTestServer(t)
+	service.trimCELWhitespace()
+	cel := `token.sub == "user@example.com"`
+	valid := oidcTrustConfigTestConfig(server.URL, "", cel, "8d39f431-715c-4c6c-916a-849292f97920")
+	whitespaceOnly := oidcTrustConfigTestConfig(server.URL, "", "\n", "8d39f431-715c-4c6c-916a-849292f97920")
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkEmpty,
+		Steps: []tfresource.TestStep{
+			{Config: valid},
+			{
+				Config:      whitespaceOnly,
+				ExpectError: regexp.MustCompile("must contain at least one non-whitespace character"),
+			},
+			{
+				Config:   valid,
+				PlanOnly: true,
+			},
+		},
+	})
+}
+
 func TestOIDCTrustConfigResourceRejectsInvalidInputs(t *testing.T) {
 	tests := map[string]struct {
 		id, organizationID, serviceAccountID, description, cel, oidcConfigID string
@@ -643,6 +710,14 @@ func TestOIDCTrustConfigResourceRejectsInvalidInputs(t *testing.T) {
 		"empty CEL": {
 			id: "main-repo", organizationID: "a1b2c3", serviceAccountID: "ci-agent", cel: "", oidcConfigID: "8d39f431-715c-4c6c-916a-849292f97920",
 			errorPattern: "between 1 and 4096",
+		},
+		"whitespace-only CEL": {
+			id: "main-repo", organizationID: "a1b2c3", serviceAccountID: "ci-agent", cel: "\n ", oidcConfigID: "8d39f431-715c-4c6c-916a-849292f97920",
+			errorPattern: "must contain at least one non-whitespace character",
+		},
+		"Unicode whitespace-only CEL": {
+			id: "main-repo", organizationID: "a1b2c3", serviceAccountID: "ci-agent", cel: "\u00a0\u2003", oidcConfigID: "8d39f431-715c-4c6c-916a-849292f97920",
+			errorPattern: "must contain at least one non-whitespace character",
 		},
 		"invalid OIDC config UID": {
 			id: "main-repo", organizationID: "a1b2c3", serviceAccountID: "ci-agent", cel: "true", oidcConfigID: "not-a-uuid",

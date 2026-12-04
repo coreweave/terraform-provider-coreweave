@@ -4,7 +4,9 @@ import (
 	"testing"
 
 	directoryv1alpha "buf.build/gen/go/coreweave/directory/protocolbuffers/go/coreweave/directory/v1alpha"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,6 +87,77 @@ func TestOIDCTrustConfigSetFromProtoPreservesEquivalentCELFormatting(t *testing.
 	config.SetCel(`token.sub == "different@example.com"`)
 	require.NoError(t, model.setFromProto(config))
 	assert.Equal(t, `token.sub == "different@example.com"`, model.CEL.ValueString())
+}
+
+func TestOIDCTrustConfigSetFromProtoPreservesUnicodeWhitespacePadding(t *testing.T) {
+	t.Parallel()
+	for name, configured := range map[string]string{
+		"NBSP":             "true\u00a0",
+		"vertical tab":     "\vtrue",
+		"next line":        "true\u0085",
+		"ideographic":      "\u3000true\u3000",
+		"mixed whitespace": " \n\u00a0true\t\u2003",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			model := OIDCTrustConfigResourceModel{CEL: types.StringValue(configured)}
+			config := &directoryv1alpha.ServiceAccountOidcTrustConfig{
+				Name:                            "organizations/a1b2c3/serviceAccounts/ci-agent/oidcTrustConfigs/main-repo",
+				Uid:                             proto.String("e3bb1892-f89e-4258-9495-427ed5ace8c7"),
+				Cel:                             proto.String("true"),
+				WorkloadFederationOidcConfigUid: proto.String("8d39f431-715c-4c6c-916a-849292f97920"),
+			}
+
+			require.NoError(t, model.setFromProto(config))
+			assert.Equal(t, configured, model.CEL.ValueString())
+		})
+	}
+}
+
+func TestOIDCTrustConfigSetFromProtoAdoptsEmptyRemoteCEL(t *testing.T) {
+	t.Parallel()
+	for name, cel := range map[string]*string{"empty": proto.String(""), "omitted": nil} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			model := OIDCTrustConfigResourceModel{CEL: types.StringValue("\n ")}
+			config := &directoryv1alpha.ServiceAccountOidcTrustConfig{
+				Name:                            "organizations/a1b2c3/serviceAccounts/ci-agent/oidcTrustConfigs/main-repo",
+				Uid:                             proto.String("e3bb1892-f89e-4258-9495-427ed5ace8c7"),
+				Cel:                             cel,
+				WorkloadFederationOidcConfigUid: proto.String("8d39f431-715c-4c6c-916a-849292f97920"),
+			}
+
+			require.NoError(t, model.setFromProto(config))
+			assert.Equal(t, "", model.CEL.ValueString())
+		})
+	}
+}
+
+func TestOIDCTrustConfigNotBlankValidator(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		value     types.String
+		wantError bool
+	}{
+		"newline":              {value: types.StringValue("\n"), wantError: true},
+		"spaces":               {value: types.StringValue("   "), wantError: true},
+		"NBSP":                 {value: types.StringValue("\u00a0"), wantError: true},
+		"vertical tab":         {value: types.StringValue("\v"), wantError: true},
+		"em space":             {value: types.StringValue("\u2003"), wantError: true},
+		"mixed whitespace":     {value: types.StringValue(" \n\u00a0\t "), wantError: true},
+		"padded expression":    {value: types.StringValue("\n\u00a0true\n"), wantError: false},
+		"empty left to length": {value: types.StringValue(""), wantError: false},
+		"null":                 {value: types.StringNull(), wantError: false},
+		"unknown":              {value: types.StringUnknown(), wantError: false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			response := &validator.StringResponse{}
+			notBlankValidator{}.ValidateString(t.Context(), validator.StringRequest{Path: path.Root("cel"), ConfigValue: test.value}, response)
+			assert.Equal(t, test.wantError, response.Diagnostics.HasError())
+		})
+	}
 }
 
 func TestOIDCTrustConfigFillUnknownFromProtoPreservesPlannedValues(t *testing.T) {

@@ -65,11 +65,30 @@ func (r *OIDCTrustConfigResource) Schema(_ context.Context, _ resource.SchemaReq
 			"name":                               schema.StringAttribute{Computed: true, PlanModifiers: computed, MarkdownDescription: "The canonical resource name."},
 			"uid":                                schema.StringAttribute{Computed: true, PlanModifiers: computed, MarkdownDescription: "The server-generated unique identifier."},
 			"description":                        schema.StringAttribute{Optional: true, Computed: true, Default: stringdefault.StaticString(""), Validators: []validator.String{stringvalidator.UTF8LengthAtMost(2048)}, MarkdownDescription: "An optional description of the trust rule. Defaults to an empty string."},
-			"cel":                                schema.StringAttribute{Required: true, Validators: []validator.String{stringvalidator.UTF8LengthBetween(1, 4096)}, MarkdownDescription: "The CEL expression evaluated against verified OIDC token claims exposed through the `token` namespace."},
+			"cel":                                schema.StringAttribute{Required: true, Validators: []validator.String{stringvalidator.UTF8LengthBetween(1, 4096), notBlankValidator{}}, MarkdownDescription: "The CEL expression evaluated against verified OIDC token claims exposed through the `token` namespace."},
 			"workload_federation_oidc_config_id": schema.StringAttribute{Required: true, Validators: []validator.String{stringvalidator.RegexMatches(uuidPattern, "must be a UUID")}, MarkdownDescription: "The UID of the workload federation OIDC configuration used to verify tokens."},
 			"created_at":                         schema.StringAttribute{Computed: true, PlanModifiers: computed, MarkdownDescription: "The RFC 3339 creation timestamp."},
 			"updated_at":                         schema.StringAttribute{Computed: true, MarkdownDescription: "The RFC 3339 last-update timestamp."},
 		},
+	}
+}
+
+type notBlankValidator struct{}
+
+func (v notBlankValidator) Description(_ context.Context) string {
+	return "must contain at least one non-whitespace character"
+}
+
+func (v notBlankValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v notBlankValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() || req.ConfigValue.ValueString() == "" {
+		return
+	}
+	if strings.TrimSpace(req.ConfigValue.ValueString()) == "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid Attribute Value", fmt.Sprintf("Attribute %s %s, got: %q", req.Path, v.Description(ctx), req.ConfigValue.ValueString()))
 	}
 }
 
@@ -109,7 +128,8 @@ func (m *OIDCTrustConfigResourceModel) setFromProto(config *directoryv1alpha.Ser
 	// heredoc's trailing newline does not cause an inconsistent result after
 	// apply or perpetual drift on refresh.
 	remoteCEL := config.GetCel()
-	if m.CEL.IsNull() || m.CEL.IsUnknown() || strings.TrimSpace(m.CEL.ValueString()) != strings.TrimSpace(remoteCEL) {
+	trimmedRemoteCEL := strings.TrimSpace(remoteCEL)
+	if m.CEL.IsNull() || m.CEL.IsUnknown() || trimmedRemoteCEL == "" || strings.TrimSpace(m.CEL.ValueString()) != trimmedRemoteCEL {
 		m.CEL = types.StringValue(remoteCEL)
 	}
 	m.WorkloadFederationOIDCConfigID = types.StringValue(config.GetWorkloadFederationOidcConfigUid())
