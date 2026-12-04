@@ -39,6 +39,7 @@ var (
 	resourceIDPattern     = regexp.MustCompile(`^[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
 	organizationIDPattern = regexp.MustCompile(`^[a-z0-9]{6}$`)
 	accessPolicyNameRE    = regexp.MustCompile(`^organizations/([a-z0-9]{6})/accessPolicies/([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)$`)
+	idpConfigNameRE       = regexp.MustCompile(`^organizations/([a-z0-9]{6})/idpConfigs/saml$`)
 	uuidV4Pattern         = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$`)
 	oidcTrustConfigNameRE = regexp.MustCompile(`^organizations/([a-z0-9]{6})/serviceAccounts/([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)/oidcTrustConfigs/([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)$`)
 	serviceAccountNameRE  = regexp.MustCompile(`^organizations/([a-z0-9]{6})/serviceAccounts/([a-z](?:[a-z0-9-]{0,61}[a-z0-9])?)$`)
@@ -55,6 +56,18 @@ func parseAccessPolicyName(name string) (string, string, error) {
 		return "", "", fmt.Errorf("expected organizations/{organization}/accessPolicies/{access_policy_id}, got %q", name)
 	}
 	return matches[1], matches[2], nil
+}
+
+func idpConfigName(organizationID string) string {
+	return fmt.Sprintf("organizations/%s/idpConfigs/saml", organizationID)
+}
+
+func parseIDPConfigName(name string) (string, error) {
+	matches := idpConfigNameRE.FindStringSubmatch(name)
+	if matches == nil {
+		return "", fmt.Errorf("expected organizations/{organization}/idpConfigs/saml, got %q", name)
+	}
+	return matches[1], nil
 }
 
 func parseOIDCTrustConfigName(name string) (string, string, string, error) {
