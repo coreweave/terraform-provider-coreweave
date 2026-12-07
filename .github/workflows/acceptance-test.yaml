@@ -4,6 +4,10 @@ name: Run Acceptance Test
 'on':
   workflow_call:
     inputs:
+      pr-number:
+        description: Open release PR for the pushed commit
+        required: true
+        type: number
       suite:
         description: 'Test suite to run (e.g., cks, networking, object-storage)'
         required: true
@@ -36,22 +40,32 @@ jobs:
       - &current-pr
         name: Verify current PR revision
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
         with:
           script: |
-            const requested = context.payload.pull_request;
-            if (context.eventName !== 'pull_request' || !Number.isInteger(requested?.number) ||
-                requested.number <= 0 || !/^[a-f0-9]{40}$/.test(requested?.head?.sha)) {
-              throw new Error('Acceptance requires a pull request with a valid head SHA.');
+            const branch = 'release-please--branches--main';
+            const prNumber = Number(process.env.PR_NUMBER);
+            if (context.eventName !== 'push' || context.ref !== `refs/heads/${branch}` ||
+                context.payload.deleted !== false || context.payload.after !== context.sha ||
+                !/^[a-f0-9]{40}$/.test(context.sha) || !Number.isSafeInteger(prNumber) || prNumber < 1) {
+              throw new Error('Acceptance requires a release branch push and a valid PR number.');
             }
             const { data: current } = await github.rest.pulls.get({
               ...context.repo,
-              pull_number: requested.number,
+              pull_number: prNumber,
             });
-            if (current?.state !== 'open' || current?.head?.sha !== requested.head.sha) {
-              throw new Error('Acceptance stopped: the requested PR revision is closed or outdated.');
+            const repository = `${context.repo.owner}/${context.repo.repo}`;
+            if (current?.state !== 'open' || current.head?.sha !== context.sha ||
+                current.head.ref !== branch || current.head.repo?.full_name !== repository ||
+                current.base?.ref !== 'main' || current.base.repo?.full_name !== repository) {
+              throw new Error('Acceptance requires the open release PR at the pushed revision.');
             }
-            core.info(`Verified current PR head ${requested.head.sha}.`);
+            core.info(`Verified current PR head ${context.sha}.`);
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - *current-pr
 
@@ -75,6 +89,9 @@ jobs:
     steps:
       - *current-pr
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - run: go mod download
       - *current-pr
@@ -106,6 +123,9 @@ jobs:
     steps:
       - *current-pr
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -139,7 +159,7 @@ jobs:
             await github.rest.checks.create({
               ...context.repo,
               name: `Non-blocking acceptance (${process.env.SUITE})`,
-              head_sha: context.payload.pull_request.head.sha,
+              head_sha: context.sha,
               status: 'completed',
               conclusion,
               details_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,

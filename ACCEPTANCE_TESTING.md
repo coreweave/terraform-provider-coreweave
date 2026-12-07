@@ -143,7 +143,7 @@ The reusable workflow holds one `acceptance-test-<suite>` lock for the whole run
 
 Before checkout and immediately before its resource command, each job checks that the pull request (PR) is open at the requested head. A stale queued revision fails before using QA resources.
 
-Normal tests and sweep failures feed the blocking `acceptance-tests` result. `PR validation` aggregates that result and hosted checks through `alls-green`. `Release acceptance` depends on normal validation and the acceptance caller. It has no direct dependency on the non-blocking job.
+The release-branch push workflow reports `Release acceptance for PR #<number>` after PR selection, sweeps, and blocking tests succeed. The PR workflow reports `PR validation` independently. Publication requires both results for the release PR head.
 
 The non-blocking job has job-level `continue-on-error: true`. It also posts a separate Checks API result named `Non-blocking acceptance (<suite>)` from the real test-command outcome. A failure may show both the `Non-blocking acceptance runner (<suite>)` job and the `Non-blocking acceptance (<suite>)` check. Read the check for the reported result. It remains visible even if Actions hides a tolerated job failure. The caller and the non-blocking job grant `checks: write`. Keep the named check informational in branch protection.
 
@@ -151,13 +151,13 @@ A failed (red) non-blocking acceptance check doesn't fail `acceptance-tests`, `P
 
 ### Confirm behavior on a throwaway PR
 
-Use a disposable branch and PR for this verification. Don't use real resource commands.
+Use a scratch repository with an empty `QA` environment, a required reviewer, and the same release-branch restriction. Open a PR from its `release-please--branches--main` branch into `main`, then push a new commit to exercise both workflows.
 
-1. Temporarily select one suite for the throwaway PR. Replace sweep and test commands with secret-free stubs, preserving the reusable call, freshness guards, dependencies, and job-level tolerance.
+1. In the scratch repository, replace sweep and test commands with secret-free stubs before triggering acceptance. Preserve the reusable call, freshness guards, dependencies, and job-level tolerance.
 2. Make sweep and normal tests succeed. Make the non-blocking stub emit representative Go `attr` and `fail` JSON, then exit nonzero.
 3. Confirm that `Non-blocking acceptance (<suite>)` is failed (red) and the summary lists the scenario as `FAIL`. Confirm that the caller `acceptance-tests`, `PR validation`, and `Release acceptance` all succeed.
-4. Replace `[RUN-ID]` with the workflow run ID. Confirm that the overall `Tests` workflow conclusion is successful and `gh run watch [RUN-ID] --exit-status` exits zero. Publication uses that command before checking `Release acceptance`.
-5. Repeat with a passing non-blocking test. Confirm a passing (green) check and the reminder to review the case for required acceptance coverage. Repeat with a failing normal test and a failing sweep. Both must fail the blocking gates.
+4. Replace `[RUN-ID]` with the workflow run ID. Confirm that the release-branch push run succeeds and `gh run watch [RUN-ID] --exit-status` exits zero. Confirm the separate PR run also succeeded on the same head SHA.
+5. Repeat with a passing non-blocking test. Confirm a passing (green) check and the reminder to review the case for required acceptance coverage. Repeat with a failing normal test and a failing sweep. Each must fail `Release acceptance` and block publication.
 6. Queue two runs for the same suite. Add sleeps to both test stubs. Confirm that those jobs overlap within one run and the second sweep starts only after both earlier test jobs finish.
 7. Save the run and check results for review. Close the throwaway PR and discard its temporary changes.
 
