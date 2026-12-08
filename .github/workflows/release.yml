@@ -46,6 +46,7 @@ jobs:
     needs: validation
     if: needs.validation.outputs.commit != ''
     runs-on: cw-static-pub-x64-4c
+    environment: release
     permissions:
       contents: write
       pull-requests: write
