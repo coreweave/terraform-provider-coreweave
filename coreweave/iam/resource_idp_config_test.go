@@ -239,7 +239,7 @@ func TestIDPConfigNotBlankValidator(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			response := &validator.StringResponse{}
-			notBlankValidator{}.ValidateString(t.Context(), validator.StringRequest{Path: path.Root("saml").AtName("metadata_url"), ConfigValue: test.value}, response)
+			idpConfigNotBlankValidator{}.ValidateString(t.Context(), validator.StringRequest{Path: path.Root("saml").AtName("metadata_url"), ConfigValue: test.value}, response)
 			if !test.blank {
 				assert.False(t, response.Diagnostics.HasError(), response.Diagnostics.Errors())
 				return
