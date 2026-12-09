@@ -27,19 +27,19 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// notBlankValidator rejects values that the attribute normalizers reduce to
+// idpConfigNotBlankValidator rejects values that the attribute normalizers reduce to
 // an empty string, including those made only of Unicode whitespace.
-type notBlankValidator struct{}
+type idpConfigNotBlankValidator struct{}
 
-func (notBlankValidator) Description(context.Context) string {
+func (idpConfigNotBlankValidator) Description(context.Context) string {
 	return "must not be empty or contain only whitespace"
 }
 
-func (v notBlankValidator) MarkdownDescription(ctx context.Context) string {
+func (v idpConfigNotBlankValidator) MarkdownDescription(ctx context.Context) string {
 	return v.Description(ctx)
 }
 
-func (v notBlankValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+func (v idpConfigNotBlankValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
 	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
 		return
 	}
@@ -107,7 +107,7 @@ func (r *IDPConfigResource) Metadata(_ context.Context, req resource.MetadataReq
 
 func (r *IDPConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	immutable := []planmodifier.String{stringplanmodifier.RequiresReplace()}
-	notBlank := notBlankValidator{}
+	notBlank := idpConfigNotBlankValidator{}
 	urlValidators := []validator.String{stringvalidator.UTF8LengthBetween(1, 1024), notBlank}
 
 	resp.Schema = schema.Schema{
