@@ -8,10 +8,10 @@ buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.0.2-202610
 buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.0.2-20261019135501-78f7b7d0869d.1/go.mod h1:89HNtifAHswsx0DBfvLktLbw+9mVhgKhwJorpnBXjUE=
 buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261019135501-78f7b7d0869d.2 h1:/67AX4BEv0OszLvs/T4aKb38SMl69dUtO1izqO6UTwY=
 buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261019135501-78f7b7d0869d.2/go.mod h1:MhfNoJWKF7kSBqvRiLqkiOfEMkHFZt7XUmfCcD7Xbww=
-buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.0.0-20260831154917-08064e55742b.1 h1:nyy5dzUOX9nS9dVmCas6dljaIxBw9P9m4uN/kLOOwJg=
-buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.0.0-20260831154917-08064e55742b.1/go.mod h1:VGsgiwR5jsMVeQuUtHmGg0ujX0AAat00AsDlc0bpcW4=
-buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20260831154917-08064e55742b.2 h1:H4aGnMhVx0uldc68oFWvgicOLVrZVcnd71ggM1LsmBI=
-buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20260831154917-08064e55742b.2/go.mod h1:JbpoSIgxpcOE0i1S2f36tdO5w10CsLMpZI7f/0zSyrM=
+buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.0.2-20261118230740-0a7e8bf540a1.1 h1:SY2riPiRgYeQgWxAhlTZPT8Qs2Y2ySDRl4LDeQvcLUQ=
+buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.0.2-20261118230740-0a7e8bf540a1.1/go.mod h1:vGWWiyCRbHypo6zxHeXCkRyPKYneLKcXxyioSytRqfw=
+buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20261118230740-0a7e8bf540a1.2 h1:AqvZKxSAMmZOyJYtBsLtNzzfahrOElkyofh2rB56RXs=
+buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20261118230740-0a7e8bf540a1.2/go.mod h1:JbpoSIgxpcOE0i1S2f36tdO5w10CsLMpZI7f/0zSyrM=
 buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.0.2-20261114062506-51f6bfc8bbeb.1 h1:YaiggSybPl62inAdypU/cCgtPq23zoxRwUx2aGr6ftI=
 buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.0.2-20261114062506-51f6bfc8bbeb.1/go.mod h1:Y+KIgwKZJynO/FGOlqBj49MzBqHoVU3OLZhoGkKSJt0=
 buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261114062506-51f6bfc8bbeb.2 h1:5wh65FMAug0joXPVVwx9okyYbrQPiAjFPunu+fSth4k=
