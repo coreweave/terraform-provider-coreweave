@@ -54,6 +54,9 @@ type idpConfigTestServer struct {
 	// failGets fails that many of the next GetIdpConfig calls with a code the
 	// client does not retry.
 	failGets int
+	// notFoundGets answers that many of the next GetIdpConfig calls with
+	// NotFound, as a replica that has not seen the first write yet does.
+	notFoundGets int
 	// normalize mutates a stored configuration the way the real service might.
 	normalize func(*directoryv1alpha.IdpConfig)
 	// applyHook and getHook short-circuit the default behavior when they
@@ -141,6 +144,10 @@ func (s *idpConfigTestServer) GetIdpConfig(_ context.Context, request *directory
 	if s.failGets > 0 {
 		s.failGets--
 		return nil, connect.Errorf(connect.CodeAborted, "transient read failure")
+	}
+	if s.notFoundGets > 0 {
+		s.notFoundGets--
+		return nil, connect.Errorf(connect.CodeNotFound, "IdP configuration not found")
 	}
 	if s.getHook != nil {
 		if response, handled := s.getHook(s); handled {
@@ -1824,6 +1831,192 @@ resource "coreweave_iam_idp_config" "b" {
 			ExpectError: regexp.MustCompile(`IdP Configuration Already Exists`),
 		}},
 	})
+}
+
+// lagAfterActiveApply makes the reads after the first active apply report the
+// configuration from before it, as a replica that trails the write does.
+func (s *idpConfigTestServer) lagAfterActiveApply() {
+	s.update(func(s *idpConfigTestServer) {
+		s.applyHook = func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool) {
+			if !input.GetActive() {
+				return nil, false
+			}
+			s.applyHook = nil
+			previous := s.config
+			stored, err := s.store(input)
+			if err != nil {
+				panic(err)
+			}
+			if previous == nil {
+				s.notFoundGets = 1
+			} else {
+				s.getHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+					s.getHook = nil
+					return proto.Clone(previous).(*directoryv1alpha.IdpConfig), true
+				}
+			}
+			return proto.Clone(stored).(*directoryv1alpha.IdpConfig), true
+		}
+	})
+}
+
+func TestIDPConfigResourceRefusesSecondCreateWhenReadTrailsFirst(t *testing.T) {
+	tests := map[string]*directoryv1alpha.IdpConfig{
+		"organization had no configuration": nil,
+		"organization had an inactive configuration": func() *directoryv1alpha.IdpConfig {
+			config := existingActiveIDPConfig()
+			config.Active = false
+			return config
+		}(),
+	}
+	for name, existing := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			service.update(func(s *idpConfigTestServer) { s.config = existing })
+			service.lagAfterActiveApply()
+			config := idpConfigProviderOnly(server.URL) + `
+resource "coreweave_iam_idp_config" "a" {
+  organization_id = "a1b2c3"
+  active          = true
+  saml            = { metadata_url = "https://idp-a.example.com/metadata" }
+}
+
+resource "coreweave_iam_idp_config" "b" {
+  organization_id = "a1b2c3"
+  active          = true
+  saml            = { metadata_url = "https://idp-b.example.com/metadata" }
+}
+`
+
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+				CheckDestroy: func(*terraform.State) error {
+					service.mu.Lock()
+					defer service.mu.Unlock()
+					if service.applyCount != 2 || service.deactivations != 1 || service.config.GetActive() {
+						return fmt.Errorf("expected one create and its deactivation, got %d applies, %d deactivations, and %v", service.applyCount, service.deactivations, service.config)
+					}
+					return nil
+				},
+				Steps: []tfresource.TestStep{{
+					Config:      config,
+					ExpectError: regexp.MustCompile(`(?s)IdP Configuration Already Exists.*applied\s+an\s+active\s+IdP\s+configuration.*earlier\s+in\s+this\s+run.*did\s+not\s+apply\s+any\s+changes`),
+				}},
+			})
+		})
+	}
+}
+
+// The provider does not manage or verify group sync, so a group sync value
+// other than the one sent must not fail an apply, trigger a read-back, or
+// cause a diff.
+func TestIDPConfigResourceIgnoresSAMLGroupSyncDifferences(t *testing.T) {
+	tests := map[string]struct {
+		// stored is the group sync value the apply stores, and response the
+		// one its response reports, when the request carries true.
+		stored, response bool
+	}{
+		"response reports the opposite value": {stored: true, response: false},
+		"stored value differs from the request": {stored: false, response: false},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			config := idpConfigMetadata(server.URL)
+			changed := idpConfig(server.URL, samlBody(true, `    metadata_url = "https://idp.example.com/metadata"`))
+			getsAtApply := -1
+
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+				CheckDestroy:             service.checkDeactivated,
+				Steps: []tfresource.TestStep{
+					{Config: config},
+					{
+						PreConfig: func() {
+							service.update(func(s *idpConfigTestServer) {
+								s.config.GetWorkforceSaml().SamlGroupSyncEnabled = true
+								s.applyHook = func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool) {
+									s.applyHook = nil
+									if !input.GetWorkforceSaml().GetSamlGroupSyncEnabled() {
+										panic("the update did not carry the remote group sync value")
+									}
+									input.GetWorkforceSaml().SamlGroupSyncEnabled = test.stored
+									stored, err := s.store(input)
+									if err != nil {
+										panic(err)
+									}
+									getsAtApply = s.getsSinceDeactivation
+									response := proto.Clone(stored).(*directoryv1alpha.IdpConfig)
+									response.GetWorkforceSaml().SamlGroupSyncEnabled = test.response
+									return response, true
+								}
+							})
+						},
+						Config: changed,
+						Check: tfresource.ComposeAggregateTestCheckFunc(
+							tfresource.TestCheckResourceAttr(idpConfigResourceAddress, "saml.want_assertion_signed", "false"),
+							service.checkSAMLGroupSyncEnabled(test.stored),
+							service.checkApplyCount(2),
+							func(*terraform.State) error {
+								service.mu.Lock()
+								defer service.mu.Unlock()
+								if service.getsSinceDeactivation != getsAtApply {
+									return fmt.Errorf("expected no read-back after the apply, got %d reads", service.getsSinceDeactivation-getsAtApply)
+								}
+								return nil
+							},
+						),
+					},
+					{Config: changed, ConfigPlanChecks: idpConfigEmptyPlan, Check: service.checkApplyCount(2)},
+				},
+			})
+		})
+	}
+}
+
+// An update that keeps metadata_url cannot carry the manual settings the
+// console stores beside it, so applying it would erase them.
+func TestIDPConfigResourceUpdateRefusesToEraseManualSettingsBesideMetadataURL(t *testing.T) {
+	tests := map[string]string{
+		"want_assertion_signed": `    metadata_url = "https://idp.example.com/metadata"`,
+		"active":                "    metadata_url = \"https://idp.example.com/metadata\"\n    want_assertion_signed = true",
+	}
+	for name, saml := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			config := idpConfigMetadata(server.URL)
+			active := name != "active"
+			var stored *directoryv1alpha.IdpConfig
+
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+				CheckDestroy:             tfresource.ComposeAggregateTestCheckFunc(service.checkDeactivated, service.checkApplyCount(1)),
+				Steps: []tfresource.TestStep{
+					{Config: config},
+					{
+						PreConfig: func() {
+							service.update(func(s *idpConfigTestServer) {
+								s.config.GetWorkforceSaml().IdpEntityId = "https://console.example.com/entity"
+								stored = proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+							})
+						},
+						Config:      idpConfig(server.URL, samlBody(active, saml)),
+						ExpectError: regexp.MustCompile(`(?s)Unable to Update IdP Configuration.*alongside\s+its\s+metadata\s+URL.*did\s+not\s+apply\s+any\s+changes.*outside\s+Terraform.*instead\s+of\s+` + "`saml.metadata_url`"),
+					},
+					{
+						PreConfig: func() {
+							if remote := service.snapshot(); !proto.Equal(remote, stored) {
+								t.Fatalf("the refused update changed the remote configuration: %v", remote)
+							}
+							service.update(func(s *idpConfigTestServer) { s.config.Active = false })
+						},
+						Config:  config,
+						Destroy: true,
+					},
+				},
+			})
+		})
+	}
 }
 
 func TestIDPConfigResourceImportWithReformattedCertificateSendsEquivalentUpdate(t *testing.T) {
