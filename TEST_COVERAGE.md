@@ -77,8 +77,10 @@ Baseline on 2026-12-09 at `d9d95bd`, with no `COREWEAVE_*` variables set:
 ### Object Storage (`coreweave/object_storage`)
 
 All Object Storage live tests use zone `US-EAST-04A`.
-The only TF test with a local S3 and credential fixture is `TestObjectStoragePostCreateInvalidRegion`.
-[CLDAPI-1065](https://coreweave.atlassian.net/browse/CLDAPI-1065) shares that fixture with the bucket stories.
+TF tests for bucket resources use the shared `newFakeObjectStorage` fixture in `fake_object_storage_test.go`.
+It serves dummy S3 credentials and a stateful subset of the S3 API, records every S3 request, and can script S3 errors with `failNext`.
+Add an S3 operation to the fixture when a test needs it.
+`TestObjectStoragePostCreateInvalidRegion` is currently the only TF test that uses it.
 
 | Resource | Covered on every PR | Live | Remaining risk and owner |
 | --- | --- | --- | --- |
