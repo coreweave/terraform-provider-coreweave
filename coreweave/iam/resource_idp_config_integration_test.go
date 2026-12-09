@@ -20,11 +20,17 @@ import (
 	directoryv1alpha "buf.build/gen/go/coreweave/directory/protocolbuffers/go/coreweave/directory/v1alpha"
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	"connectrpc.com/connect/v2/connectproto"
+	"github.com/coreweave/terraform-provider-coreweave/coreweave/iam"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -57,6 +63,9 @@ type idpConfigTestServer struct {
 	// beforeGet runs without mu held, so it can block one request until
 	// another arrives.
 	beforeGet func()
+	// validate rejects an apply before it is counted or stored, as the
+	// service's request validation does, when it returns an error.
+	validate func(input *directoryv1alpha.IdpConfig) error
 }
 
 func (s *idpConfigTestServer) ApplyIdpConfig(_ context.Context, request *directoryv1alpha.ApplyIdpConfigRequest) (*directoryv1alpha.IdpConfig, error) {
@@ -65,6 +74,11 @@ func (s *idpConfigTestServer) ApplyIdpConfig(_ context.Context, request *directo
 	input := request.GetIdpConfig()
 	if input == nil || input.GetName() != idpConfigTestName {
 		return nil, connect.Errorf(connect.CodeInvalidArgument, "invalid IdP configuration name")
+	}
+	if s.validate != nil {
+		if err := s.validate(input); err != nil {
+			return nil, err
+		}
 	}
 	s.applyCount++
 	if !input.GetActive() {
@@ -168,6 +182,19 @@ func (s *idpConfigTestServer) checkActive(*terraform.State) error {
 	return nil
 }
 
+func (s *idpConfigTestServer) checkSAMLGroupSyncEnabled(want bool) tfresource.TestCheckFunc {
+	return func(*terraform.State) error {
+		config := s.snapshot()
+		if config == nil {
+			return fmt.Errorf("expected an IdP configuration")
+		}
+		if got := config.GetWorkforceSaml().GetSamlGroupSyncEnabled(); got != want {
+			return fmt.Errorf("saml_group_sync_enabled is %t, expected %t", got, want)
+		}
+		return nil
+	}
+}
+
 func (s *idpConfigTestServer) removeConfig() {
 	s.update(func(s *idpConfigTestServer) { s.config = nil })
 }
@@ -246,8 +273,7 @@ func samlBody(active bool, saml string) string {
 func idpConfigMetadata(endpoint string) string {
 	return idpConfig(endpoint, samlBody(true, `
     metadata_url            = "https://idp.example.com/metadata"
-    want_assertion_signed   = true
-    saml_group_sync_enabled = true`))
+    want_assertion_signed   = true`))
 }
 
 func idpConfigManual(endpoint string) string {
@@ -309,7 +335,10 @@ func TestIDPConfigResourceLifecycle(t *testing.T) {
 
 	tfresource.UnitTest(t, tfresource.TestCase{
 		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-		CheckDestroy:             service.checkDeactivated,
+		CheckDestroy: tfresource.ComposeAggregateTestCheckFunc(
+			service.checkDeactivated,
+			service.checkSAMLGroupSyncEnabled(true),
+		),
 		Steps: []tfresource.TestStep{
 			{
 				Config: metadata,
@@ -329,6 +358,11 @@ func TestIDPConfigResourceLifecycle(t *testing.T) {
 				ImportStateId:                        idpConfigTestName,
 			},
 			{
+				PreConfig: func() {
+					service.update(func(s *idpConfigTestServer) {
+						s.config.GetWorkforceSaml().SamlGroupSyncEnabled = true
+					})
+				},
 				Config: manual,
 				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
 					plancheck.ExpectResourceAction(idpConfigResourceAddress, plancheck.ResourceActionUpdate),
@@ -338,6 +372,7 @@ func TestIDPConfigResourceLifecycle(t *testing.T) {
 					tfresource.TestCheckNoResourceAttr(idpConfigResourceAddress, "saml.metadata_url"),
 					tfresource.TestCheckResourceAttr(idpConfigResourceAddress, "saml.idp_entity_id", "https://idp.example.com/entity"),
 					service.checkApplyCount(2),
+					service.checkSAMLGroupSyncEnabled(true),
 				),
 			},
 			{Config: manual, ConfigPlanChecks: idpConfigEmptyPlan},
@@ -789,31 +824,77 @@ func TestIDPConfigResourceDestroyReportsActiveConfigWithoutSettings(t *testing.T
 }
 
 func TestIDPConfigResourceDestroyPreservesRemoteSettings(t *testing.T) {
-	service, server := startIDPConfigTestServer(t)
-	config := idpConfigMetadata(server.URL)
+	const rotatedURL = "https://rotated.example.com/metadata"
 
-	tfresource.UnitTest(t, tfresource.TestCase{
-		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-		CheckDestroy: func(*terraform.State) error {
-			remote := service.snapshot()
-			if remote.GetActive() || remote.GetWorkforceSaml().GetMetadataUrl() != "https://rotated.example.com/metadata" || remote.GetWorkforceSaml().GetIdpEntityId() != "" {
-				return fmt.Errorf("expected destroy to deactivate without rewriting remote settings, got %v", remote)
-			}
-			return nil
-		},
-		Steps: []tfresource.TestStep{
-			{Config: config},
-			{
-				PreConfig: func() {
-					service.update(func(s *idpConfigTestServer) {
-						s.config.GetWorkforceSaml().MetadataUrl = "https://rotated.example.com/metadata"
-						s.config.GetWorkforceSaml().IdpEntityId = "https://derived.example.com/entity"
-					})
-				},
-				Config:  config,
-				Destroy: true,
+	t.Run("rotated metadata URL", func(t *testing.T) {
+		service, server := startIDPConfigTestServer(t)
+		config := idpConfigMetadata(server.URL)
+
+		tfresource.UnitTest(t, tfresource.TestCase{
+			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+			CheckDestroy: func(*terraform.State) error {
+				remote := service.snapshot()
+				if remote.GetActive() || remote.GetWorkforceSaml().GetMetadataUrl() != rotatedURL {
+					return fmt.Errorf("expected destroy to deactivate without rewriting remote settings, got %v", remote)
+				}
+				return nil
 			},
-		},
+			Steps: []tfresource.TestStep{
+				{Config: config},
+				{
+					PreConfig: func() {
+						service.update(func(s *idpConfigTestServer) { s.config.GetWorkforceSaml().MetadataUrl = rotatedURL })
+					},
+					Config:  config,
+					Destroy: true,
+				},
+			},
+		})
+	})
+
+	// The console can store an IdP entity ID beside a metadata URL, and login
+	// uses it to choose the IdP in the metadata. The API rejects a request
+	// with both, so deactivating through it would erase the entity ID.
+	t.Run("entity ID stored beside metadata URL", func(t *testing.T) {
+		service, server := startIDPConfigTestServer(t)
+		config := idpConfigMetadata(server.URL)
+		var stored *directoryv1alpha.IdpConfig
+
+		tfresource.UnitTest(t, tfresource.TestCase{
+			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+			CheckDestroy: func(*terraform.State) error {
+				remote := service.snapshot()
+				if remote.GetActive() || remote.GetWorkforceSaml().GetIdpEntityId() != "https://console.example.com/entity" {
+					return fmt.Errorf("expected the configuration deactivated outside Terraform with its entity ID, got %v", remote)
+				}
+				return service.checkApplyCount(1)(nil)
+			},
+			Steps: []tfresource.TestStep{
+				{Config: config},
+				{
+					PreConfig: func() {
+						service.update(func(s *idpConfigTestServer) {
+							s.config.GetWorkforceSaml().MetadataUrl = rotatedURL
+							s.config.GetWorkforceSaml().IdpEntityId = "https://console.example.com/entity"
+							stored = proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+						})
+					},
+					Config:      config,
+					Destroy:     true,
+					ExpectError: regexp.MustCompile(`(?s)Unable to Deactivate IdP Configuration.*alongside\s+its\s+metadata\s+URL.*retained\s+the\s+resource\s+in\s+state.*outside\s+Terraform.*terraform\s+state\s+rm`),
+				},
+				{
+					PreConfig: func() {
+						if remote := service.snapshot(); !proto.Equal(remote, stored) {
+							t.Fatalf("the refused destroy changed the remote configuration: %v", remote)
+						}
+						service.update(func(s *idpConfigTestServer) { s.config.Active = false })
+					},
+					Config:  config,
+					Destroy: true,
+				},
+			},
+		})
 	})
 }
 
@@ -873,7 +954,7 @@ func TestIDPConfigResourceAcceptsServerDerivedURLChanges(t *testing.T) {
 func TestIDPConfigResourceIgnoreChangesSAMLAcceptsServerDerivedURLChanges(t *testing.T) {
 	tests := map[string]string{
 		"whole saml object": "saml",
-		"saml attributes":   "saml.metadata_url, saml.idp_entity_id, saml.sso_url, saml.idp_security_certificate, saml.want_assertion_signed, saml.saml_group_sync_enabled",
+		"saml attributes":   "saml.metadata_url, saml.idp_entity_id, saml.sso_url, saml.idp_security_certificate, saml.want_assertion_signed",
 	}
 	for name, ignore := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -1101,14 +1182,14 @@ func TestIDPConfigResourceRejectsInvalidProvisioning(t *testing.T) {
 		},
 		"empty saml": {
 			saml: "",
-			err:  `(?s)Exactly one.*\[saml\.metadata_url,saml\.idp_entity_id\]`,
+			err:  `(?s)not\s+configured:\s+\[saml\.metadata_url,saml\.idp_entity_id,saml\.sso_url,saml\.idp_security_certificate\]`,
 		},
 		"both metadata and manual": {
 			saml: `metadata_url = "https://idp.example.com/metadata"
   idp_entity_id = "https://idp.example.com/entity"
   sso_url = "https://idp.example.com/sso"
   idp_security_certificate = "certificate"`,
-			err: `(?s)Exactly one.*\[saml\.metadata_url,saml\.idp_entity_id\]`,
+			err: `(?s)cannot\s+be\s+configured\s+together:\s+\[saml\.metadata_url,saml\.idp_entity_id,saml\.sso_url,saml\.idp_security_certificate\]`,
 		},
 		"incomplete manual": {
 			saml: `idp_entity_id = "https://idp.example.com/entity"`,
@@ -1243,10 +1324,6 @@ func TestIDPConfigResourceRecoversMismatchedUpdateResponse(t *testing.T) {
 		"want_assertion_signed": {
 			before: samlBody(true, `    metadata_url = "https://idp.example.com/metadata"`),
 			after:  samlBody(true, "    metadata_url = \"https://idp.example.com/metadata\"\n    want_assertion_signed = true"),
-		},
-		"saml_group_sync_enabled": {
-			before: samlBody(true, `    metadata_url = "https://idp.example.com/metadata"`),
-			after:  samlBody(true, "    metadata_url = \"https://idp.example.com/metadata\"\n    saml_group_sync_enabled = true"),
 		},
 		"certificate": {before: manual("old-certificate"), after: manual("new-certificate")},
 	}
@@ -1545,9 +1622,6 @@ func TestIDPConfigResourceCreateReportsMismatchedResult(t *testing.T) {
 				return nil, true
 			}
 		},
-		"server disables group sync": func(s *idpConfigTestServer) {
-			s.normalize = func(config *directoryv1alpha.IdpConfig) { config.GetWorkforceSaml().SamlGroupSyncEnabled = false }
-		},
 		"server removes trailing slash": func(s *idpConfigTestServer) {
 			s.normalize = func(config *directoryv1alpha.IdpConfig) {
 				config.GetWorkforceSaml().MetadataUrl = strings.TrimSuffix(config.GetWorkforceSaml().GetMetadataUrl(), "/")
@@ -1565,8 +1639,7 @@ func TestIDPConfigResourceCreateReportsMismatchedResult(t *testing.T) {
 			service.update(setup)
 			config := idpConfig(server.URL, samlBody(true, `
     metadata_url            = "https://IdP.example.com/metadata/"
-    want_assertion_signed   = true
-    saml_group_sync_enabled = true`))
+    want_assertion_signed   = true`))
 
 			tfresource.UnitTest(t, tfresource.TestCase{
 				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
@@ -1622,75 +1695,87 @@ func TestIDPConfigResourceCreateBeforeDestroyFromInactiveConfigKeepsSSOActive(t 
 	})
 }
 
-func TestIDPConfigResourceDestroyRefusesToRewriteIncompleteRemote(t *testing.T) {
-	service, server := startIDPConfigTestServer(t)
-	var original *directoryv1alpha.IdpConfig
-
-	tfresource.UnitTest(t, tfresource.TestCase{
-		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-		CheckDestroy:             service.checkDeactivated,
-		Steps: []tfresource.TestStep{
-			{
-				Config: idpConfigMetadata(server.URL),
-				Check:  func(*terraform.State) error { original = service.snapshot(); return nil },
-			},
-			{
-				PreConfig: func() {
-					service.changeOnSecondGet(func(config *directoryv1alpha.IdpConfig) {
-						config.WorkforceSaml = &directoryv1alpha.WorkforceSamlDetails{
-							Provider: "manual", IdpEntityId: "https://rotated-idp.example.com/entity", SsoUrl: "https://rotated-idp.example.com/sso",
-						}
-					})
-				},
-				Config:      idpConfigProviderOnly(server.URL),
-				ExpectError: regexp.MustCompile(`Unable to Deactivate IdP Configuration`),
-			},
-			{
-				PreConfig: func() {
-					remote := service.snapshot()
-					if !remote.GetActive() || remote.GetWorkforceSaml().GetIdpEntityId() != "https://rotated-idp.example.com/entity" {
-						t.Fatalf("destroy rewrote the incomplete remote configuration: %v", remote)
-					}
-					if err := service.checkApplyCount(1)(nil); err != nil {
-						t.Fatal(err)
-					}
-					service.update(func(s *idpConfigTestServer) { s.config = proto.Clone(original).(*directoryv1alpha.IdpConfig) })
-				},
-				Config: idpConfigProviderOnly(server.URL),
-				Check:  service.checkDeactivated,
-			},
-		},
-	})
-}
-
 func TestIDPConfigResourceDestroyLeavesChangedRemoteActive(t *testing.T) {
-	service, server := startIDPConfigTestServer(t)
-
-	tfresource.UnitTest(t, tfresource.TestCase{
-		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-		CheckDestroy:             service.checkActive,
-		Steps: []tfresource.TestStep{
-			{Config: idpConfigMetadata(server.URL)},
-			{
-				PreConfig: func() {
-					service.changeOnSecondGet(func(config *directoryv1alpha.IdpConfig) {
-						config.GetWorkforceSaml().MetadataUrl = "https://other-idp.example.com/metadata"
-					})
-				},
-				Config: idpConfigProviderOnly(server.URL),
-				Check: tfresource.ComposeAggregateTestCheckFunc(
-					service.checkActive,
-					service.checkApplyCount(1),
-					func(*terraform.State) error {
-						if got := service.snapshot().GetWorkforceSaml().GetMetadataUrl(); got != "https://other-idp.example.com/metadata" {
-							return fmt.Errorf("expected the changed remote settings to be kept, got %q", got)
-						}
-						return nil
-					},
-				),
+	inactiveMetadata := func(endpoint string) string {
+		return idpConfig(endpoint, samlBody(false, `    metadata_url = "https://old-idp.example.com/metadata"`))
+	}
+	consoleSettings := func(metadataURL, entityID string) func(*directoryv1alpha.IdpConfig) {
+		return func(config *directoryv1alpha.IdpConfig) {
+			config.Active = true
+			config.WorkforceSaml = &directoryv1alpha.WorkforceSamlDetails{
+				Provider: "metadata", MetadataUrl: metadataURL, IdpEntityId: entityID,
+				AcsUrl: "https://api.coreweave.test/saml/acs", SpEntityId: "https://api.coreweave.test/saml/metadata",
+			}
+		}
+	}
+	tests := map[string]struct {
+		initial func(endpoint string) string
+		change  func(*directoryv1alpha.IdpConfig)
+	}{
+		"another metadata URL": {
+			initial: idpConfigMetadata,
+			change: func(config *directoryv1alpha.IdpConfig) {
+				config.GetWorkforceSaml().MetadataUrl = "https://other-idp.example.com/metadata"
 			},
 		},
-	})
+		"incomplete manual settings instead of a metadata URL": {
+			initial: idpConfigMetadata,
+			change: func(config *directoryv1alpha.IdpConfig) {
+				config.WorkforceSaml = &directoryv1alpha.WorkforceSamlDetails{
+					Provider: "manual", IdpEntityId: "https://rotated-idp.example.com/entity", SsoUrl: "https://rotated-idp.example.com/sso",
+				}
+			},
+		},
+		"another metadata URL with an IdP entity ID": {
+			initial: idpConfigMetadata,
+			change:  consoleSettings("https://console-idp.example.com/metadata", "https://console-idp.example.com/entity"),
+		},
+		"metadata URL with an IdP entity ID instead of manual settings": {
+			initial: func(endpoint string) string { return idpConfigActiveManual(endpoint, samlTestCertificate) },
+			change:  consoleSettings("https://console-idp.example.com/metadata", "https://console-idp.example.com/entity"),
+		},
+		"inactive in state, active with a metadata URL and an IdP entity ID": {
+			initial: inactiveMetadata,
+			change:  consoleSettings("https://console-idp.example.com/metadata", "https://console-idp.example.com/entity"),
+		},
+		"inactive in state, active with a metadata URL": {
+			initial: inactiveMetadata,
+			change:  consoleSettings("https://console-idp.example.com/metadata", ""),
+		},
+		"inactive in state, active without settings": {
+			initial: inactiveMetadata,
+			change: func(config *directoryv1alpha.IdpConfig) {
+				config.Active = true
+				config.WorkforceSaml = nil
+			},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			var changed *directoryv1alpha.IdpConfig
+			applies := 1
+			unchanged := service.checkUnchangedSince(&changed, &applies)
+
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+				CheckDestroy:             unchanged,
+				Steps: []tfresource.TestStep{
+					{Config: test.initial(server.URL)},
+					{
+						PreConfig: func() {
+							service.changeOnSecondGet(func(config *directoryv1alpha.IdpConfig) {
+								test.change(config)
+								changed = proto.Clone(config).(*directoryv1alpha.IdpConfig)
+							})
+						},
+						Config: idpConfigProviderOnly(server.URL),
+						Check:  unchanged,
+					},
+				},
+			})
+		})
+	}
 }
 
 func TestIDPConfigResourceRefusesConcurrentCreatesForSameOrganization(t *testing.T) {
@@ -2039,6 +2124,453 @@ func TestIDPConfigResourceDestroyRefusalAdviceWhenResourceBlockRemoved(t *testin
 				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
 				CheckDestroy:             test.checkDestroy(service),
 				Steps:                    append(steps, test.follow(service, server.URL, func() { removeIDPConfigFromState(t, workDir) })...),
+			})
+		})
+	}
+}
+
+type idpConfigReadBackProvider struct {
+	*readBackTestProvider
+}
+
+func (p idpConfigReadBackProvider) Resources(ctx context.Context) []func() frameworkresource.Resource {
+	resources := p.readBackTestProvider.Resources(ctx)
+	for index, factory := range resources {
+		if _, ok := factory().(*iam.IDPConfigResource); ok {
+			resources[index] = func() frameworkresource.Resource {
+				return iam.NewIDPConfigResourceWithReadBackPolicy(p.timeout, testReadBackInitialDelay, testReadBackMaxDelay)
+			}
+		}
+	}
+	return resources
+}
+
+// idpConfigProviderFactories bounds how long the IdP configuration resource
+// waits for a deactivation it made to become visible to reads.
+func idpConfigProviderFactories(timeout time.Duration) map[string]func() (tfprotov6.ProviderServer, error) {
+	factory := providerserver.NewProtocol6WithError(idpConfigReadBackProvider{&readBackTestProvider{
+		Provider: provider.New("test")(),
+		timeout:  timeout,
+	}})
+	return map[string]func() (tfprotov6.ProviderServer, error){"coreweave": factory}
+}
+
+// staleReadAfterDeactivation makes the given number of reads after the next
+// deactivation return stale(previous), where previous is the configuration
+// before it, as the service's read replica can while it trails the write.
+func (s *idpConfigTestServer) staleReadAfterDeactivation(reads int, stale func(previous *directoryv1alpha.IdpConfig) *directoryv1alpha.IdpConfig) {
+	s.update(func(s *idpConfigTestServer) {
+		s.applyHook = func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool) {
+			if input.GetActive() {
+				return nil, false
+			}
+			s.applyHook = nil
+			response := stale(proto.Clone(s.config).(*directoryv1alpha.IdpConfig))
+			remaining := reads
+			s.getHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+				if remaining--; remaining == 0 {
+					s.getHook = nil
+				}
+				return proto.Clone(response).(*directoryv1alpha.IdpConfig), true
+			}
+			return nil, false
+		}
+	})
+}
+
+func TestIDPConfigResourceReplacementIgnoresStaleReadOfDeactivatedConfig(t *testing.T) {
+	tests := map[string]struct {
+		reads int
+		stale func(previous *directoryv1alpha.IdpConfig) *directoryv1alpha.IdpConfig
+		// err is empty when the replacement must succeed.
+		err string
+	}{
+		"read still reports the deactivated configuration as active": {
+			reads: 1,
+			stale: func(previous *directoryv1alpha.IdpConfig) *directoryv1alpha.IdpConfig { return previous },
+		},
+		"several reads still report the deactivated configuration as active": {
+			reads: 4,
+			stale: func(previous *directoryv1alpha.IdpConfig) *directoryv1alpha.IdpConfig { return previous },
+		},
+		"read reports another active configuration": {
+			reads: 1,
+			stale: func(*directoryv1alpha.IdpConfig) *directoryv1alpha.IdpConfig { return existingActiveIDPConfig() },
+			err:   `(?s)IdP Configuration Already Exists.*deactivated\s+moments\s+ago\s+as\s+active.*retry\s+the\s+apply`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			config := idpConfigMetadata(server.URL)
+			replace := tfresource.TestStep{
+				PreConfig: func() {
+					service.update(func(s *idpConfigTestServer) { s.config.GetWorkforceSaml().SamlGroupSyncEnabled = true })
+					service.staleReadAfterDeactivation(test.reads, test.stale)
+				},
+				Taint:  []string{idpConfigResourceAddress},
+				Config: config,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(idpConfigResourceAddress, plancheck.ResourceActionDestroyBeforeCreate),
+				}},
+			}
+			steps := []tfresource.TestStep{{Config: config}}
+			if test.err == "" {
+				replace.Check = tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(idpConfigResourceAddress, "active", "true"),
+					service.checkActive,
+					service.checkSAMLGroupSyncEnabled(true),
+					service.checkApplyCount(3),
+				)
+				steps = append(steps, replace, tfresource.TestStep{Config: config, ConfigPlanChecks: idpConfigEmptyPlan})
+			} else {
+				replace.ExpectError = regexp.MustCompile(test.err)
+				steps = append(steps, replace)
+			}
+
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: idpConfigProviderFactories(5 * time.Second),
+				CheckDestroy:             service.checkDeactivated,
+				Steps:                    steps,
+			})
+		})
+	}
+}
+
+// changeAfterInactiveApply lets the next inactive apply succeed and then,
+// before any later read, applies outside to the stored configuration, as an
+// administrator turning single sign-on on in the console would. It records
+// the result and the number of applies at that moment.
+func (s *idpConfigTestServer) changeAfterInactiveApply(outside func(*directoryv1alpha.IdpConfig), reactivated **directoryv1alpha.IdpConfig, applies *int) {
+	s.update(func(s *idpConfigTestServer) {
+		s.applyHook = func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool) {
+			if input.GetActive() {
+				return nil, false
+			}
+			s.applyHook = nil
+			stored, err := s.store(input)
+			if err != nil {
+				panic(err)
+			}
+			response := proto.Clone(stored).(*directoryv1alpha.IdpConfig)
+			outside(s.config)
+			*reactivated = proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+			*applies = s.applyCount
+			return response, true
+		}
+	})
+}
+
+// checkUnchangedSince reports whether the remote configuration is exactly
+// want and no apply followed the applies counted with it.
+func (s *idpConfigTestServer) checkUnchangedSince(want **directoryv1alpha.IdpConfig, applies *int) tfresource.TestCheckFunc {
+	return func(*terraform.State) error {
+		if remote := s.snapshot(); !proto.Equal(remote, *want) {
+			return fmt.Errorf("remote configuration changed after the outside change: got %v, want %v", remote, *want)
+		}
+		return s.checkApplyCount(*applies)(nil)
+	}
+}
+
+func TestIDPConfigResourceReplacementRefusesConfigReactivatedOutsideTerraform(t *testing.T) {
+	const timeout = 300 * time.Millisecond
+	tests := map[string]struct {
+		outside func(*directoryv1alpha.IdpConfig)
+		err     string
+		// minGets is the least number of reads after the deactivation.
+		minGets int
+	}{
+		"reactivated with an IdP entity ID added beside the metadata URL": {
+			outside: func(config *directoryv1alpha.IdpConfig) {
+				config.Active = true
+				config.GetWorkforceSaml().IdpEntityId = "https://console-idp.example.com/entity"
+			},
+			err:     `(?s)IdP Configuration Already Exists.*will\s+not\s+overwrite\s+live\s+single\s+sign-on`,
+			minGets: 1,
+		},
+		"reactivated with the same settings": {
+			outside: func(config *directoryv1alpha.IdpConfig) { config.Active = true },
+			err:     `(?s)IdP Configuration Already Exists.*waited\s+300ms\s+for\s+the\s+deactivation\s+to\s+become\s+visible.*still\s+reports\s+the\s+configuration\s+as\s+active.*reactivated\s+outside\s+Terraform.*did\s+not\s+change\s+it`,
+			// The existence check, then rereads for the whole bound.
+			minGets: 3,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			var reactivated *directoryv1alpha.IdpConfig
+			var applies int
+			unchanged := service.checkUnchangedSince(&reactivated, &applies)
+
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: idpConfigProviderFactories(timeout),
+				CheckDestroy:             unchanged,
+				Steps: []tfresource.TestStep{
+					{Config: idpConfigMetadata(server.URL)},
+					{
+						PreConfig: func() { service.changeAfterInactiveApply(test.outside, &reactivated, &applies) },
+						Taint:     []string{idpConfigResourceAddress},
+						Config: idpConfig(server.URL, samlBody(true, `
+    metadata_url = "https://new-idp.example.com/metadata"`)),
+						ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction(idpConfigResourceAddress, plancheck.ResourceActionDestroyBeforeCreate),
+						}},
+						ExpectError: regexp.MustCompile(test.err),
+					},
+					{
+						PreConfig: func() {
+							if err := unchanged(nil); err != nil {
+								t.Fatal(err)
+							}
+							service.update(func(s *idpConfigTestServer) {
+								if s.getsSinceDeactivation < test.minGets {
+									t.Errorf("expected at least %d reads after the deactivation, got %d", test.minGets, s.getsSinceDeactivation)
+								}
+							})
+						},
+						Config:   idpConfigProviderOnly(server.URL),
+						PlanOnly: true,
+					},
+				},
+			})
+		})
+	}
+}
+
+func TestIDPConfigResourceCreateRefusesConfigActivatedAfterInactiveCreate(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	var activated *directoryv1alpha.IdpConfig
+	var applies int
+	unchanged := service.checkUnchangedSince(&activated, &applies)
+	// The first resource creates the configuration inactive, then an
+	// administrator activates it before the second resource is created.
+	service.changeAfterInactiveApply(func(config *directoryv1alpha.IdpConfig) { config.Active = true }, &activated, &applies)
+	config := idpConfigProviderOnly(server.URL) + `
+resource "coreweave_iam_idp_config" "first" {
+  organization_id = "a1b2c3"
+  active          = false
+  saml = {
+    metadata_url = "https://idp.example.com/metadata"
+  }
+}
+
+resource "coreweave_iam_idp_config" "second" {
+  depends_on      = [coreweave_iam_idp_config.first]
+  organization_id = "a1b2c3"
+  active          = true
+  saml = {
+    metadata_url = "https://other-idp.example.com/metadata"
+  }
+}
+`
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: idpConfigProviderFactories(5 * time.Second),
+		CheckDestroy:             unchanged,
+		Steps: []tfresource.TestStep{{
+			Config:      config,
+			ExpectError: regexp.MustCompile(`(?s)IdP Configuration Already Exists.*will\s+not\s+overwrite\s+live\s+single\s+sign-on`),
+		}},
+	})
+	if err := unchanged(nil); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestIDPConfigResourceDestroyExplainsRejectedDeactivation(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	config := idpConfigActiveManual(server.URL, samlTestCertificate)
+	expired := func(input *directoryv1alpha.IdpConfig) error {
+		if input.GetActive() {
+			return nil
+		}
+		detail, err := connectproto.NewErrorDetail(&errdetails.BadRequest{FieldViolations: []*errdetails.BadRequest_FieldViolation{{
+			Field: "idp_config.workforce_saml.idp_security_certificate", Description: "certificate is expired",
+		}}})
+		if err != nil {
+			panic(err)
+		}
+		return connect.Errorf(connect.CodeInvalidArgument, "invalid request").WithDetail(detail)
+	}
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkDeactivated,
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig:   func() { service.update(func(s *idpConfigTestServer) { s.validate = expired }) },
+				Config:      idpConfigProviderOnly(server.URL),
+				ExpectError: regexp.MustCompile(`(?s)Unable to Deactivate IdP Configuration.*invalid\s+request:\s+idp_config\.workforce_saml\.idp_security_certificate:\s+certificate\s+is\s+expired.*still\s+active.*retained\s+the\s+resource\s+in\s+state.*current\s+certificate.*terraform\s+apply.*outside\s+Terraform.*terraform\s+state\s+rm`),
+			},
+			{
+				PreConfig: func() {
+					if err := service.checkActive(nil); err != nil {
+						t.Fatal(err)
+					}
+					service.update(func(s *idpConfigTestServer) { s.validate = nil })
+				},
+				Config:           config,
+				ConfigPlanChecks: idpConfigEmptyPlan,
+				Check:            service.checkApplyCount(1),
+			},
+			{Config: idpConfigProviderOnly(server.URL), Check: service.checkDeactivated},
+		},
+	})
+}
+
+func TestIDPConfigResourceRejectsImpossibleSAMLWithUnknownValues(t *testing.T) {
+	config := func(endpoint, saml string) string {
+		return idpConfigProviderOnly(endpoint) + fmt.Sprintf(`
+resource "terraform_data" "unknown" {}
+
+resource "coreweave_iam_idp_config" "test" {
+  organization_id = "a1b2c3"
+  active          = true
+  saml = {
+%s
+  }
+}
+`, saml)
+	}
+	conflicts := func(attributes string) string {
+		return `(?s)Invalid Attribute Combination.*cannot\s+be\s+configured\s+together:\s+\[saml\.metadata_url,` + attributes + `\]`
+	}
+	notConfigured := func(attributes string) string {
+		return `(?s)Invalid Attribute Combination.*not\s+configured:\s+\[saml\.metadata_url,` + attributes + `\]`
+	}
+	tests := map[string]struct{ saml, err string }{
+		"metadata URL and SSO URL with unknown certificate": {
+			saml: `
+    metadata_url             = "https://idp.example.com/metadata"
+    sso_url                  = "https://idp.example.com/sso"
+    idp_security_certificate = terraform_data.unknown.id`,
+			err: conflicts(`saml\.sso_url`),
+		},
+		"metadata URL and certificate with unknown SSO URL": {
+			saml: fmt.Sprintf(`
+    metadata_url             = "https://idp.example.com/metadata"
+    sso_url                  = "https://idp.example.com/${terraform_data.unknown.id}"
+    idp_security_certificate = %q`, samlTestCertificate),
+			err: conflicts(`saml\.idp_security_certificate`),
+		},
+		"metadata URL and manual settings with unknown entity ID": {
+			saml: fmt.Sprintf(`
+    metadata_url             = "https://idp.example.com/metadata"
+    idp_entity_id            = "https://idp.example.com/${terraform_data.unknown.id}"
+    sso_url                  = "https://idp.example.com/sso"
+    idp_security_certificate = %q`, samlTestCertificate),
+			err: conflicts(`saml\.sso_url,saml\.idp_security_certificate`),
+		},
+		"entity ID without SSO URL and with unknown certificate": {
+			saml: `
+    idp_entity_id            = "https://idp.example.com/entity"
+    idp_security_certificate = terraform_data.unknown.id`,
+			err: `(?s)Invalid Attribute Combination.*must\s+be\s+configured\s+together:\s+\[saml\.idp_entity_id,saml\.sso_url,saml\.idp_security_certificate\],\s+but\s+\[saml\.sso_url\]\s+are\s+not\s+configured`,
+		},
+		"unknown entity ID alone": {
+			saml: `
+    idp_entity_id = terraform_data.unknown.id`,
+			err: notConfigured(`saml\.sso_url,saml\.idp_security_certificate`),
+		},
+		"unknown entity ID and SSO URL without certificate": {
+			saml: `
+    idp_entity_id = terraform_data.unknown.id
+    sso_url       = "https://idp.example.com/${terraform_data.unknown.id}"`,
+			err: notConfigured(`saml\.idp_security_certificate`),
+		},
+		"unknown entity ID and certificate without SSO URL": {
+			saml: `
+    idp_entity_id            = terraform_data.unknown.id
+    idp_security_certificate = terraform_data.unknown.id`,
+			err: notConfigured(`saml\.sso_url`),
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+				Steps: []tfresource.TestStep{{
+					Config:      config(server.URL, test.saml),
+					PlanOnly:    true,
+					ExpectError: regexp.MustCompile(test.err),
+				}},
+			})
+			if err := service.checkApplyCount(0)(nil); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+
+	t.Run("manual settings with unknown certificate", func(t *testing.T) {
+		service, server := startIDPConfigTestServer(t)
+		valid := config(server.URL, fmt.Sprintf(`
+    idp_entity_id            = "https://idp.example.com/entity"
+    sso_url                  = "https://idp.example.com/sso"
+    idp_security_certificate = terraform_data.unknown.id != "" ? %q : ""`, samlTestCertificate))
+		tfresource.UnitTest(t, tfresource.TestCase{
+			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+			CheckDestroy:             service.checkDeactivated,
+			Steps: []tfresource.TestStep{
+				{
+					Config: valid,
+					Check: tfresource.ComposeAggregateTestCheckFunc(
+						tfresource.TestCheckResourceAttr(idpConfigResourceAddress, "saml.idp_security_certificate", samlTestCertificate),
+						service.checkApplyCount(1),
+					),
+				},
+				{Config: valid, ConfigPlanChecks: idpConfigEmptyPlan},
+			},
+		})
+	})
+}
+
+func TestIDPConfigResourceCreateBeforeDestroySameSettingsKeepsReplacementActive(t *testing.T) {
+	tests := map[string]bool{
+		"deactivated before the plan":            false,
+		"deactivated between the plan and apply": true,
+	}
+	for name, afterPlan := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			config := idpConfig(server.URL, samlBody(true, `    metadata_url = "https://idp.example.com/metadata"`)+`
+  lifecycle {
+    create_before_destroy = true
+  }
+`)
+			deactivate := func(config *directoryv1alpha.IdpConfig) { config.Active = false }
+
+			// The post-test destroy runs in a later Terraform run, so it
+			// deactivates the replacement.
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+				CheckDestroy:             service.checkDeactivated,
+				Steps: []tfresource.TestStep{
+					{Config: config},
+					{
+						PreConfig: func() {
+							if afterPlan {
+								// The step plans (first read) and then applies the
+								// saved plan without refreshing (second read).
+								service.changeOnSecondGet(deactivate)
+							} else {
+								service.update(func(s *idpConfigTestServer) { deactivate(s.config) })
+							}
+						},
+						Taint:  []string{idpConfigResourceAddress},
+						Config: config,
+						ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction(idpConfigResourceAddress, plancheck.ResourceActionCreateBeforeDestroy),
+						}},
+						Check: tfresource.ComposeAggregateTestCheckFunc(
+							tfresource.TestCheckResourceAttr(idpConfigResourceAddress, "active", "true"),
+							service.checkActive,
+							service.checkApplyCount(2),
+						),
+					},
+					{Config: config, ConfigPlanChecks: idpConfigEmptyPlan},
+				},
 			})
 		})
 	}

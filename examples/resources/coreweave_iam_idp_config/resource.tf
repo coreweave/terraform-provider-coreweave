@@ -5,9 +5,8 @@ resource "coreweave_iam_idp_config" "main" {
   active          = true
 
   saml = {
-    metadata_url            = "https://idp.example.com/saml/metadata"
-    want_assertion_signed   = true
-    saml_group_sync_enabled = true
+    metadata_url          = "https://idp.example.com/saml/metadata"
+    want_assertion_signed = true
   }
 }
 

@@ -4,8 +4,8 @@ page_title: "coreweave_iam_idp_config Resource - coreweave"
 subcategory: ""
 description: |-
   **Private beta:** This resource is available only to organizations enrolled in the private beta and may change before general availability. It is gated by an organization-level feature flag. Contact your CoreWeave representative or CoreWeave Support to request access for your organization.
-  Applies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in saml. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state.
-  Creating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten.
+  Applies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in saml. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state. If the remote configuration still matches but Terraform cannot deactivate it without rewriting its settings, because it stores manual provisioning settings alongside a metadata URL, or the API rejects the deactivation, for example because the IdP security certificate has expired, destroying fails and keeps the resource in state.
+  Creating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten. Right after a configuration is deactivated, the API can briefly still report it as active, so creating this resource in the next Terraform run can fail until it catches up. When Terraform replaces this resource, it waits up to 30 seconds for the deactivation it just made to become visible, and if the configuration is still active then, for example because it was reactivated outside Terraform, creating the replacement fails without changing it.
   Do not use create_before_destroy with this resource, because each organization has a single IdP configuration. If the existing configuration is active, the replacement fails to create. If it is inactive, the replacement is applied and destroying the previous object leaves it active with a warning.
   saml.idp_security_certificate ignores PEM formatting, such as line endings, line wrapping, indentation, and blank lines, and the other saml string attributes ignore only surrounding whitespace, when comparing configured values with values returned by the API, so the API reformatting a value does not cause a difference. Terraform still compares the configuration with the values in state exactly, so changing only the formatting of a configured value, or importing a configuration formatted differently from yours, plans an update that sends equivalent settings.
 ---
@@ -14,9 +14,9 @@ description: |-
 
 > **Private beta:** This resource is available only to organizations enrolled in the private beta and may change before general availability. It is gated by an organization-level feature flag. Contact your CoreWeave representative or CoreWeave Support to request access for your organization.
 
-Applies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in `saml`. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state.
+Applies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in `saml`. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state. If the remote configuration still matches but Terraform cannot deactivate it without rewriting its settings, because it stores manual provisioning settings alongside a metadata URL, or the API rejects the deactivation, for example because the IdP security certificate has expired, destroying fails and keeps the resource in state.
 
-Creating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten.
+Creating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten. Right after a configuration is deactivated, the API can briefly still report it as active, so creating this resource in the next Terraform run can fail until it catches up. When Terraform replaces this resource, it waits up to 30 seconds for the deactivation it just made to become visible, and if the configuration is still active then, for example because it was reactivated outside Terraform, creating the replacement fails without changing it.
 
 Do not use `create_before_destroy` with this resource, because each organization has a single IdP configuration. If the existing configuration is active, the replacement fails to create. If it is inactive, the replacement is applied and destroying the previous object leaves it active with a warning.
 
@@ -32,9 +32,8 @@ resource "coreweave_iam_idp_config" "main" {
   active          = true
 
   saml = {
-    metadata_url            = "https://idp.example.com/saml/metadata"
-    want_assertion_signed   = true
-    saml_group_sync_enabled = true
+    metadata_url          = "https://idp.example.com/saml/metadata"
+    want_assertion_signed = true
   }
 }
 
@@ -71,7 +70,6 @@ Optional:
 - `idp_entity_id` (String) The identity provider entity ID for manual provisioning. Configure this together with `sso_url` and `idp_security_certificate`, or configure `metadata_url` instead.
 - `idp_security_certificate` (String) The public identity provider certificate for manual provisioning.
 - `metadata_url` (String) The identity provider metadata URL. This is mutually exclusive with manual provisioning fields.
-- `saml_group_sync_enabled` (Boolean) Whether group membership is synchronized from SAML assertions. Defaults to `false`.
 - `sso_url` (String) The identity provider SSO URL for manual provisioning.
 - `want_assertion_signed` (Boolean) Whether SAML assertions must be signed. Defaults to `false`.
 

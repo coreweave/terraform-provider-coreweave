@@ -2,6 +2,7 @@ package iam
 
 import (
 	"encoding/pem"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -14,8 +15,10 @@ import (
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/types/basetypes"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/proto"
@@ -42,7 +45,7 @@ func TestIDPConfigSchema(t *testing.T) {
 	// and 1.6 crash on a computed-only nested attribute.
 	saml, ok := response.Schema.Attributes["saml"].(schema.SingleNestedAttribute)
 	require.True(t, ok, "saml must be a single nested attribute")
-	assert.ElementsMatch(t, []string{"idp_entity_id", "sso_url", "metadata_url", "idp_security_certificate", "want_assertion_signed", "saml_group_sync_enabled"}, slices.Collect(maps.Keys(saml.Attributes)))
+	assert.ElementsMatch(t, []string{"idp_entity_id", "sso_url", "metadata_url", "idp_security_certificate", "want_assertion_signed"}, slices.Collect(maps.Keys(saml.Attributes)))
 	for name, attribute := range saml.Attributes {
 		assert.True(t, attribute.IsOptional(), name)
 	}
@@ -69,15 +72,147 @@ func serviceProviderValues(t *testing.T, model IDPConfigResourceModel) (acsURL, 
 	return acsURL, spEntityID
 }
 
-func TestIDPConfigConfigValidatorsTargetSAMLAttributes(t *testing.T) {
-	t.Parallel()
-	validators := NewIDPConfigResource().(frameworkresource.ResourceWithConfigValidators).ConfigValidators(t.Context())
-	require.Len(t, validators, 2)
-	assert.Contains(t, validators[0].Description(t.Context()), "saml.metadata_url")
-	assert.Contains(t, validators[0].Description(t.Context()), "saml.idp_entity_id")
-	for _, attribute := range []string{"saml.idp_entity_id", "saml.sso_url", "saml.idp_security_certificate"} {
-		assert.Contains(t, validators[1].Description(t.Context()), attribute)
+type samlAttributeState int
+
+const (
+	samlAttributeNull samlAttributeState = iota
+	samlAttributeKnown
+	samlAttributeUnknown
+)
+
+func (s samlAttributeState) String() string {
+	return [...]string{"null", "known", "unknown"}[s]
+}
+
+func (s samlAttributeState) value(known string) tftypes.Value {
+	switch s {
+	case samlAttributeKnown:
+		return tftypes.NewValue(tftypes.String, known)
+	case samlAttributeUnknown:
+		return tftypes.NewValue(tftypes.String, tftypes.UnknownValue)
+	case samlAttributeNull:
 	}
+	return tftypes.NewValue(tftypes.String, nil)
+}
+
+// validateIDPConfigSAML runs the resource's config validators on a
+// configuration whose saml attribute is saml(samlType).
+func validateIDPConfigSAML(t *testing.T, saml func(samlType tftypes.Object) tftypes.Value) []string {
+	t.Helper()
+	ctx := t.Context()
+	resource := NewIDPConfigResource()
+	schemaResponse := &frameworkresource.SchemaResponse{}
+	resource.Schema(ctx, frameworkresource.SchemaRequest{}, schemaResponse)
+	objectType, ok := schemaResponse.Schema.Type().TerraformType(ctx).(tftypes.Object)
+	require.True(t, ok)
+	samlType, ok := objectType.AttributeTypes["saml"].(tftypes.Object)
+	require.True(t, ok)
+	raw := tftypes.NewValue(objectType, map[string]tftypes.Value{
+		"organization_id":       tftypes.NewValue(tftypes.String, "a1b2c3"),
+		"name":                  tftypes.NewValue(tftypes.String, nil),
+		"display_name":          tftypes.NewValue(tftypes.String, nil),
+		"active":                tftypes.NewValue(tftypes.Bool, true),
+		"saml":                  saml(samlType),
+		"saml_service_provider": tftypes.NewValue(objectType.AttributeTypes["saml_service_provider"], nil),
+	})
+	var errs []string
+	for _, configValidator := range resource.(frameworkresource.ResourceWithConfigValidators).ConfigValidators(ctx) {
+		response := &frameworkresource.ValidateConfigResponse{}
+		configValidator.ValidateResource(ctx, frameworkresource.ValidateConfigRequest{Config: tfsdk.Config{Schema: schemaResponse.Schema, Raw: raw}}, response)
+		for _, diagnostic := range response.Diagnostics.Errors() {
+			errs = append(errs, diagnostic.Summary()+": "+diagnostic.Detail())
+		}
+	}
+	return errs
+}
+
+func TestIDPConfigConfigValidatorsRejectExactlyImpossibleSAML(t *testing.T) {
+	t.Parallel()
+	states := []samlAttributeState{samlAttributeNull, samlAttributeKnown, samlAttributeUnknown}
+	for _, metadataURL := range states {
+		for _, entityID := range states {
+			for _, ssoURL := range states {
+				for _, certificate := range states {
+					manual := []samlAttributeState{entityID, ssoURL, certificate}
+					metadataPossible := metadataURL != samlAttributeNull && !slices.Contains(manual, samlAttributeKnown)
+					manualPossible := metadataURL != samlAttributeKnown && !slices.Contains(manual, samlAttributeNull)
+					name := fmt.Sprintf("metadata_url=%s idp_entity_id=%s sso_url=%s idp_security_certificate=%s", metadataURL, entityID, ssoURL, certificate)
+					t.Run(name, func(t *testing.T) {
+						t.Parallel()
+						errs := validateIDPConfigSAML(t, func(samlType tftypes.Object) tftypes.Value {
+							return tftypes.NewValue(samlType, map[string]tftypes.Value{
+								"metadata_url":             metadataURL.value("https://idp.example.com/metadata"),
+								"idp_entity_id":            entityID.value("https://idp.example.com/entity"),
+								"sso_url":                  ssoURL.value("https://idp.example.com/sso"),
+								"idp_security_certificate": certificate.value("certificate"),
+								"want_assertion_signed":    tftypes.NewValue(tftypes.Bool, nil),
+							})
+						})
+						if metadataPossible || manualPossible {
+							assert.Empty(t, errs)
+							return
+						}
+						require.Len(t, errs, 1)
+						assert.Contains(t, errs[0], "Invalid Attribute Combination")
+					})
+				}
+			}
+		}
+	}
+
+	t.Run("unknown saml", func(t *testing.T) {
+		t.Parallel()
+		assert.Empty(t, validateIDPConfigSAML(t, func(samlType tftypes.Object) tftypes.Value {
+			return tftypes.NewValue(samlType, tftypes.UnknownValue)
+		}))
+	})
+}
+
+func TestIDPConfigWritesRecognizeDeactivationsAndCreatedConfigs(t *testing.T) {
+	t.Parallel()
+	const name = "organizations/a1b2c3/idpConfigs/saml"
+	const url = "https://idp.example.com/metadata"
+	config := func(active bool, details *directoryv1alpha.WorkforceSamlDetails) *directoryv1alpha.IdpConfig {
+		return &directoryv1alpha.IdpConfig{Name: name, Active: active, WorkforceSaml: details}
+	}
+	metadata := func() *directoryv1alpha.WorkforceSamlDetails {
+		return &directoryv1alpha.WorkforceSamlDetails{MetadataUrl: url, SamlGroupSyncEnabled: true}
+	}
+	writes := &idpConfigWrites{last: map[string]idpConfigWrite{}}
+	assert.False(t, writes.deactivationPending(config(true, metadata())), "nothing was written")
+
+	for kind, label := range map[idpConfigWriteKind]string{idpConfigCreated: "create", idpConfigUpdated: "update"} {
+		writes.record(config(false, metadata()), kind)
+		assert.False(t, writes.deactivationPending(config(true, metadata())), "an inactive %s is not a deactivation", label)
+	}
+
+	writes.record(config(false, metadata()), idpConfigDeactivated)
+	assert.True(t, writes.deactivationPending(config(true, metadata())))
+	assert.False(t, writes.created(config(false, metadata())), "a deactivation is not a create")
+	assert.False(t, writes.deactivationPending(&directoryv1alpha.IdpConfig{Name: "organizations/z9y8x7/idpConfigs/saml", Active: true, WorkforceSaml: metadata()}), "another organization")
+	for label, change := range map[string]func(*directoryv1alpha.WorkforceSamlDetails){
+		"another metadata URL":          func(d *directoryv1alpha.WorkforceSamlDetails) { d.MetadataUrl = "https://other.example.com/metadata" },
+		"surrounding whitespace":        func(d *directoryv1alpha.WorkforceSamlDetails) { d.MetadataUrl = " " + url + "\n" },
+		"an IdP entity ID added":        func(d *directoryv1alpha.WorkforceSamlDetails) { d.IdpEntityId = "https://idp.example.com/entity" },
+		"an SSO URL added":              func(d *directoryv1alpha.WorkforceSamlDetails) { d.SsoUrl = "https://idp.example.com/sso" },
+		"a certificate added":           func(d *directoryv1alpha.WorkforceSamlDetails) { d.IdpSecurityCertificate = "certificate" },
+		"another want_assertion_signed": func(d *directoryv1alpha.WorkforceSamlDetails) { d.WantAssertionSigned = true },
+		"another group sync value":      func(d *directoryv1alpha.WorkforceSamlDetails) { d.SamlGroupSyncEnabled = false },
+	} {
+		details := metadata()
+		change(details)
+		assert.False(t, writes.deactivationPending(config(true, details)), label)
+	}
+
+	writes.record(config(true, metadata()), idpConfigCreated)
+	assert.False(t, writes.deactivationPending(config(true, metadata())), "the last write was a create")
+	assert.True(t, writes.created(config(true, metadata())))
+	other := metadata()
+	other.MetadataUrl = "https://other.example.com/metadata"
+	assert.False(t, writes.created(config(true, other)))
+
+	writes.forget(name)
+	assert.False(t, writes.created(config(true, metadata())), "forgotten before another apply")
 }
 
 func TestIDPConfigNotBlankValidator(t *testing.T) {
@@ -130,10 +265,10 @@ func TestIDPConfigApplyRequest(t *testing.T) {
 			OrganizationID: types.StringValue("a1b2c3"), Active: types.BoolValue(true),
 			SAML: &IDPConfigSAMLResourceModel{
 				MetadataURL:         normalizedString[urlNormalizer]("https://idp.example.com/metadata"),
-				WantAssertionSigned: types.BoolValue(true), SAMLGroupSyncEnabled: types.BoolValue(true),
+				WantAssertionSigned: types.BoolValue(true),
 			},
 		}
-		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", true).GetIdpConfig()
+		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", true, true).GetIdpConfig()
 		require.NotNil(t, config)
 		assert.Equal(t, "organizations/a1b2c3/idpConfigs/saml", config.GetName())
 		assert.True(t, config.GetActive())
@@ -150,10 +285,10 @@ func TestIDPConfigApplyRequest(t *testing.T) {
 				MetadataURL: normalizedStringNull[urlNormalizer](),
 				IDPEntityID: normalizedString[urlNormalizer]("https://idp.example.com/entity"),
 				SSOURL:      normalizedString[urlNormalizer]("https://idp.example.com/sso"), IDPSecurityCertificate: normalizedString[certificateNormalizer]("certificate"),
-				WantAssertionSigned: types.BoolValue(false), SAMLGroupSyncEnabled: types.BoolValue(false),
+				WantAssertionSigned: types.BoolValue(false),
 			},
 		}
-		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", false).GetIdpConfig()
+		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", false, false).GetIdpConfig()
 		require.NotNil(t, config)
 		assert.False(t, config.GetActive())
 		assert.Equal(t, "https://idp.example.com/entity", config.GetWorkforceSaml().GetIdpEntityId())
@@ -165,7 +300,7 @@ func TestIDPConfigApplyRequest(t *testing.T) {
 	t.Run("state without SAML settings", func(t *testing.T) {
 		model := IDPConfigResourceModel{OrganizationID: types.StringValue("a1b2c3"), Active: types.BoolValue(true)}
 		assert.False(t, model.hasProvisioningSettings())
-		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", true).GetIdpConfig()
+		config := model.applyRequest("organizations/a1b2c3/idpConfigs/saml", true, false).GetIdpConfig()
 		require.NotNil(t, config.GetWorkforceSaml())
 		assert.Empty(t, config.GetWorkforceSaml().GetMetadataUrl())
 		assert.Empty(t, config.GetWorkforceSaml().GetIdpEntityId())
@@ -302,9 +437,6 @@ func TestIDPConfigSetFromApplied(t *testing.T) {
 		},
 		"want_assertion_signed mismatch": {
 			requested: metadata, response: with(metadata, func(d *directoryv1alpha.WorkforceSamlDetails) { d.WantAssertionSigned = true }), err: "saml.want_assertion_signed",
-		},
-		"saml_group_sync_enabled mismatch": {
-			requested: manual, response: with(manual, func(d *directoryv1alpha.WorkforceSamlDetails) { d.SamlGroupSyncEnabled = true }), err: "saml.saml_group_sync_enabled",
 		},
 	}
 	for testName, test := range tests {
