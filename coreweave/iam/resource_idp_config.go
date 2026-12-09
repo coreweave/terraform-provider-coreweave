@@ -111,8 +111,8 @@ func (r *IDPConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	urlValidators := []validator.String{stringvalidator.UTF8LengthBetween(1, 1024), notBlank}
 
 	resp.Schema = schema.Schema{
-		MarkdownDescription: iamPrivateBetaBanner + "\n\nApplies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in `saml`. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state. If the remote configuration still matches but Terraform cannot deactivate it without rewriting its settings, because it stores manual provisioning settings alongside a metadata URL, or the API rejects the deactivation, for example because the IdP security certificate has expired, destroying fails and keeps the resource in state." +
-			"\n\nCreating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten. Right after a configuration is deactivated, the API can briefly still report it as active, so creating this resource in the next Terraform run can fail until it catches up. When Terraform replaces this resource, it waits up to 30 seconds for the deactivation it just made to become visible, and if the configuration is still active then, for example because it was reactivated outside Terraform, creating the replacement fails without changing it." +
+		MarkdownDescription: iamPrivateBetaBanner + "\n\nApplies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in `saml`. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state. If the remote configuration still matches but Terraform cannot deactivate it without rewriting its settings, because it stores manual provisioning settings alongside a metadata URL, or the API rejects the deactivation, for example because the IdP security certificate has expired, destroying fails and keeps the resource in state. For the same reason, an update that keeps `saml.metadata_url` fails without changing a configuration that stores manual provisioning settings alongside its metadata URL." +
+			"\n\nCreating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten. Right after a configuration is deactivated, the API can briefly still report it as active, so creating this resource in the next Terraform run can fail until it catches up. When Terraform replaces this resource, it waits up to 30 seconds for the deactivation it just made to become visible, and if the configuration is still active then, for example because it was reactivated outside Terraform, creating the replacement fails without changing it. Creating this resource also fails if Terraform activated the organization's configuration earlier in the same run for another resource instance, even before the API reports it as active." +
 			"\n\nDo not use `create_before_destroy` with this resource, because each organization has a single IdP configuration. If the existing configuration is active, the replacement fails to create. If it is inactive, the replacement is applied and destroying the previous object leaves it active with a warning." +
 			"\n\n`saml.idp_security_certificate` ignores PEM formatting, such as line endings, line wrapping, indentation, and blank lines, and the other `saml` string attributes ignore only surrounding whitespace, when comparing configured values with values returned by the API, so the API reformatting a value does not cause a difference. Terraform still compares the configuration with the values in state exactly, so changing only the formatting of a configured value, or importing a configuration formatted differently from yours, plans an update that sends equivalent settings.",
 		Attributes: map[string]schema.Attribute{
@@ -513,6 +513,13 @@ func (w *idpConfigWrites) deactivationPending(remote *directoryv1alpha.IdpConfig
 	return ok && write.kind == idpConfigDeactivated && sameExactSettings(remote, write.config)
 }
 
+// appliedActive reports whether the last write this provider instance
+// confirmed for name was a create or update that activated it.
+func (w *idpConfigWrites) appliedActive(name string) bool {
+	write, ok := w.lookup(name)
+	return ok && write.kind != idpConfigDeactivated && write.config.GetActive()
+}
+
 // created reports whether remote is the configuration that Create in this
 // provider instance applied last for its name.
 func (w *idpConfigWrites) created(remote *directoryv1alpha.IdpConfig) bool {
@@ -538,18 +545,26 @@ func lockIDPConfig(name string) (unlock func()) {
 // returns the configuration to overwrite, if any.
 func (r *IDPConfigResource) ensureCreatable(ctx context.Context, organizationID, name string, diagnostics *diag.Diagnostics) (*directoryv1alpha.IdpConfig, bool) {
 	existing, err := r.get(ctx, name)
-	if err != nil {
-		if coreweave.IsNotFoundError(err) {
-			return nil, true
-		}
+	if err != nil && !coreweave.IsNotFoundError(err) {
 		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return nil, false
 	}
-	if err := checkIDPConfigName(existing, name); err != nil {
-		diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid IdP configuration while Terraform checked for an existing configuration: %s. Terraform did not apply any changes.", err))
-		return nil, false
+	if existing != nil {
+		if err := checkIDPConfigName(existing, name); err != nil {
+			diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid IdP configuration while Terraform checked for an existing configuration: %s. Terraform did not apply any changes.", err))
+			return nil, false
+		}
 	}
 	if !existing.GetActive() {
+		// A read that trails an earlier apply in this run can report the
+		// configuration that apply activated as absent or inactive.
+		if r.writes().appliedActive(name) {
+			diagnostics.AddError(
+				"IdP Configuration Already Exists",
+				fmt.Sprintf("Terraform applied an active IdP configuration for organization %q earlier in this run, for another resource instance, and will not overwrite it, even though the Directory API does not report it as active yet. Each organization has a single IdP configuration, so manage it with one `coreweave_iam_idp_config` resource. Terraform did not apply any changes.", organizationID),
+			)
+			return nil, false
+		}
 		return existing, true
 	}
 	// Replacing this resource deactivates the configuration just before this
@@ -710,6 +725,11 @@ func (r *IDPConfigResource) Update(ctx context.Context, req resource.UpdateReque
 			return
 		}
 	}
+	if storesManualSettingsBesideMetadataURL(remote) && !data.samlSettings().MetadataURL.IsNull() {
+		resp.State.Raw = req.State.Raw
+		resp.Diagnostics.AddError("Unable to Update IdP Configuration", fmt.Sprintf("IdP configuration %q stores manual provisioning settings, such as an IdP entity ID, alongside its metadata URL. The Directory API accepts only one of the two in a request, so applying this update with `saml.metadata_url` would erase the manual settings, and single sign-on uses a stored IdP entity ID to choose the identity provider described by the metadata. Terraform did not apply any changes. To continue, do one of the following, then retry the apply: remove the manual settings outside Terraform, for example in the CoreWeave console; or configure `saml.idp_entity_id`, `saml.sso_url`, and `saml.idp_security_certificate` instead of `saml.metadata_url` to replace the metadata URL with manual provisioning.", name))
+		return
+	}
 	samlGroupSyncEnabled := remote != nil && remote.GetWorkforceSaml().GetSamlGroupSyncEnabled()
 	applied, observed, err := r.apply(ctx, &data, name, samlGroupSyncEnabled, idpConfigUpdated)
 	if err != nil && !applied {
@@ -813,6 +833,17 @@ func sameSettingValue[N stringNormalizer](got, want normalizedStringValue[N]) bo
 	return normalizer.normalize(got.ValueString()) == normalizer.normalize(want.ValueString())
 }
 
+// storesManualSettingsBesideMetadataURL reports whether remote stores manual
+// provisioning fields alongside a metadata URL, as the CoreWeave console can.
+// Its login uses the stored IdP entity ID to choose the identity provider in
+// the metadata, and ApplyIdpConfig rejects a request with both, so applying
+// remote's settings through the API would erase the manual fields.
+func storesManualSettingsBesideMetadataURL(remote *directoryv1alpha.IdpConfig) bool {
+	details := remote.GetWorkforceSaml()
+	return details.GetMetadataUrl() != "" &&
+		(details.GetIdpEntityId() != "" || details.GetSsoUrl() != "" || details.GetIdpSecurityCertificate() != "")
+}
+
 // deactivationRefusal explains why Delete cannot deactivate remote, whose
 // settings deactivation holds, without rewriting its settings, or returns "".
 func deactivationRefusal(remote *directoryv1alpha.IdpConfig, deactivation *IDPConfigResourceModel) string {
@@ -820,12 +851,7 @@ func deactivationRefusal(remote *directoryv1alpha.IdpConfig, deactivation *IDPCo
 	if !deactivation.hasProvisioningSettings() {
 		return fmt.Sprintf("IdP configuration %q is active but has no complete provisioning settings, and Terraform will not replace them to deactivate it. Terraform retained the resource in state. To continue, do one of the following, then retry the operation: keep or restore the resource block in your configuration and run `terraform apply` to restore its settings, after running `terraform untaint <resource-address>` if the resource is tainted, for example by a failed create, because replacing it requires this deactivation; deactivate the configuration outside Terraform; or run `terraform state rm <resource-address>` to stop managing it and leave it active.", name)
 	}
-	// The CoreWeave console can store manual provisioning fields alongside a
-	// metadata URL, and its login uses the stored IdP entity ID to choose the
-	// identity provider in the metadata. ApplyIdpConfig rejects a request with
-	// both, so deactivating would erase the manual fields.
-	if details := remote.GetWorkforceSaml(); details.GetMetadataUrl() != "" &&
-		(details.GetIdpEntityId() != "" || details.GetSsoUrl() != "" || details.GetIdpSecurityCertificate() != "") {
+	if storesManualSettingsBesideMetadataURL(remote) {
 		return fmt.Sprintf("IdP configuration %q is active and stores manual provisioning settings, such as an IdP entity ID, alongside its metadata URL. The Directory API accepts only one of the two in a request, so deactivating the configuration through it would erase the manual settings, and single sign-on uses a stored IdP entity ID to choose the identity provider described by the metadata. Terraform will not rewrite them to deactivate it and retained the resource in state. To continue, do one of the following, then retry the operation: deactivate the configuration outside Terraform, for example in the CoreWeave console; or run `terraform state rm <resource-address>` to stop managing it and leave it active.", name)
 	}
 	return ""

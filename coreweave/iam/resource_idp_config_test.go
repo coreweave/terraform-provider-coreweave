@@ -550,4 +550,6 @@ func TestIDPConfigCanonicalName(t *testing.T) {
 	assert.Equal(t, "a1b2c3", organizationID)
 	_, err = parseIDPConfigName("organizations/a1b2c3/idpConfigs/other")
 	require.Error(t, err)
+	_, err = parseIDPConfigName("a1b2c3")
+	require.Error(t, err)
 }
