@@ -2,13 +2,16 @@ package iam
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 
 	directoryv1alpha "buf.build/gen/go/coreweave/directory/protocolbuffers/go/coreweave/directory/v1alpha"
+	"connectrpc.com/connect/v2"
+	"connectrpc.com/connect/v2/connectproto"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
-	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/helpers/validatordiag"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
@@ -20,6 +23,8 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/protobuf/proto"
 )
 
 // notBlankValidator rejects values that the attribute normalizers reduce to
@@ -72,7 +77,6 @@ type IDPConfigSAMLResourceModel struct {
 	MetadataURL            samlURLValue         `tfsdk:"metadata_url"`
 	IDPSecurityCertificate samlCertificateValue `tfsdk:"idp_security_certificate"`
 	WantAssertionSigned    types.Bool           `tfsdk:"want_assertion_signed"`
-	SAMLGroupSyncEnabled   types.Bool           `tfsdk:"saml_group_sync_enabled"`
 }
 
 var samlServiceProviderAttributeTypes = map[string]attr.Type{
@@ -107,8 +111,8 @@ func (r *IDPConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	urlValidators := []validator.String{stringvalidator.UTF8LengthBetween(1, 1024), notBlank}
 
 	resp.Schema = schema.Schema{
-		MarkdownDescription: iamPrivateBetaBanner + "\n\nApplies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in `saml`. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state." +
-			"\n\nCreating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten." +
+		MarkdownDescription: iamPrivateBetaBanner + "\n\nApplies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in `saml`. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state. If the remote configuration still matches but Terraform cannot deactivate it without rewriting its settings, because it stores manual provisioning settings alongside a metadata URL, or the API rejects the deactivation, for example because the IdP security certificate has expired, destroying fails and keeps the resource in state." +
+			"\n\nCreating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten. Right after a configuration is deactivated, the API can briefly still report it as active, so creating this resource in the next Terraform run can fail until it catches up. When Terraform replaces this resource, it waits up to 30 seconds for the deactivation it just made to become visible, and if the configuration is still active then, for example because it was reactivated outside Terraform, creating the replacement fails without changing it." +
 			"\n\nDo not use `create_before_destroy` with this resource, because each organization has a single IdP configuration. If the existing configuration is active, the replacement fails to create. If it is inactive, the replacement is applied and destroying the previous object leaves it active with a warning." +
 			"\n\n`saml.idp_security_certificate` ignores PEM formatting, such as line endings, line wrapping, indentation, and blank lines, and the other `saml` string attributes ignore only surrounding whitespace, when comparing configured values with values returned by the API, so the API reformatting a value does not cause a difference. Terraform still compares the configuration with the values in state exactly, so changing only the formatting of a configured value, or importing a configuration formatted differently from yours, plans an update that sends equivalent settings.",
 		Attributes: map[string]schema.Attribute{
@@ -165,20 +169,14 @@ func (r *IDPConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 						Default:             booldefault.StaticBool(false),
 						MarkdownDescription: "Whether SAML assertions must be signed. Defaults to `false`.",
 					},
-					"saml_group_sync_enabled": schema.BoolAttribute{
-						Optional:            true,
-						Computed:            true,
-						Default:             booldefault.StaticBool(false),
-						MarkdownDescription: "Whether group membership is synchronized from SAML assertions. Defaults to `false`.",
-					},
 				},
 			},
 			// An object rather than a nested attribute, because Terraform 1.5
 			// and 1.6 crash generating configuration for a computed-only
 			// nested attribute.
 			"saml_service_provider": schema.ObjectAttribute{
-				Computed:       true,
-				AttributeTypes: samlServiceProviderAttributeTypes,
+				Computed:            true,
+				AttributeTypes:      samlServiceProviderAttributeTypes,
 				MarkdownDescription: "The CoreWeave service provider settings to configure in the SAML application of your identity provider: `acs_url` is the assertion consumer service (ACS) URL, also called the single sign-on or reply URL, to which the identity provider sends SAML responses, and `sp_entity_id` is the service provider entity ID, also called the audience URI. The service generates these values, and Terraform reads them from the service after every apply and refresh, so they are unknown in plans that update this resource. An attribute is null while the service reports no value for it, for example when the configuration has no SAML settings.",
 			},
 		},
@@ -186,14 +184,64 @@ func (r *IDPConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 }
 
 func (r *IDPConfigResource) ConfigValidators(_ context.Context) []resource.ConfigValidator {
-	saml := path.MatchRoot("saml")
-	return []resource.ConfigValidator{
-		resourcevalidator.ExactlyOneOf(saml.AtName("metadata_url"), saml.AtName("idp_entity_id")),
-		resourcevalidator.RequiredTogether(
-			saml.AtName("idp_entity_id"),
-			saml.AtName("sso_url"),
-			saml.AtName("idp_security_certificate"),
-		),
+	return []resource.ConfigValidator{samlProvisioningValidator{}}
+}
+
+// samlProvisioningValidator rejects saml settings that no values of their
+// unknown attributes can turn into metadata_url alone or into the three manual
+// provisioning attributes together.
+type samlProvisioningValidator struct{}
+
+var samlManualAttributes = []string{"idp_entity_id", "sso_url", "idp_security_certificate"}
+
+func (v samlProvisioningValidator) Description(ctx context.Context) string {
+	return v.MarkdownDescription(ctx)
+}
+
+func (samlProvisioningValidator) MarkdownDescription(context.Context) string {
+	return "Configure either saml.metadata_url, or saml.idp_entity_id, saml.sso_url, and saml.idp_security_certificate together."
+}
+
+func (v samlProvisioningValidator) ValidateResource(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var saml types.Object
+	diagnostics := req.Config.GetAttribute(ctx, path.Root("saml"), &saml)
+	resp.Diagnostics.Append(diagnostics...)
+	if diagnostics.HasError() || saml.IsNull() || saml.IsUnknown() {
+		return
+	}
+	attributes := saml.Attributes()
+	metadataPath := path.Root("saml").AtName("metadata_url")
+	metadata := attributes["metadata_url"]
+	metadataNull := metadata != nil && metadata.IsNull()
+	metadataKnown := metadata != nil && !metadata.IsNull() && !metadata.IsUnknown()
+	var manual, configured, missing path.Paths
+	for _, name := range samlManualAttributes {
+		attributePath := path.Root("saml").AtName(name)
+		manual.Append(attributePath)
+		switch value := attributes[name]; {
+		case value == nil || value.IsUnknown():
+		case value.IsNull():
+			missing.Append(attributePath)
+		default:
+			configured.Append(attributePath)
+		}
+	}
+	metadataPossible := !metadataNull && len(configured) == 0
+	manualPossible := !metadataKnown && len(missing) == 0
+	if metadataPossible || manualPossible {
+		return
+	}
+	modes := v.Description(ctx)
+	switch {
+	case metadataKnown:
+		resp.Diagnostics.Append(validatordiag.InvalidAttributeCombinationDiagnostic(metadataPath,
+			fmt.Sprintf("These attributes cannot be configured together: %s. %s", append(path.Paths{metadataPath}, configured...), modes)))
+	case len(configured) > 0:
+		resp.Diagnostics.Append(validatordiag.InvalidAttributeCombinationDiagnostic(missing[0],
+			fmt.Sprintf("These attributes must be configured together: %s, but %s are not configured. %s", manual, missing, modes)))
+	default:
+		resp.Diagnostics.Append(validatordiag.InvalidAttributeCombinationDiagnostic(metadataPath,
+			fmt.Sprintf("These attributes are not configured: %s. %s", append(path.Paths{metadataPath}, missing...), modes)))
 	}
 }
 
@@ -240,8 +288,7 @@ func (m *IDPConfigResourceModel) setFromProto(config *directoryv1alpha.IdpConfig
 	m.Active = types.BoolValue(config.GetActive())
 	m.SAMLServiceProvider = samlServiceProvider(optionalString(details.GetAcsUrl()), optionalString(details.GetSpEntityId()))
 	saml := &IDPConfigSAMLResourceModel{
-		WantAssertionSigned:  types.BoolValue(details.GetWantAssertionSigned()),
-		SAMLGroupSyncEnabled: types.BoolValue(details.GetSamlGroupSyncEnabled()),
+		WantAssertionSigned: types.BoolValue(details.GetWantAssertionSigned()),
 	}
 	if details.GetMetadataUrl() != "" {
 		saml.MetadataURL = normalizedString[urlNormalizer](details.GetMetadataUrl())
@@ -305,9 +352,6 @@ func checkApplied(config, requested *directoryv1alpha.IdpConfig) error {
 	if details.GetWantAssertionSigned() != want.GetWantAssertionSigned() {
 		return fmt.Errorf("saml.want_assertion_signed is %t, expected %t", details.GetWantAssertionSigned(), want.GetWantAssertionSigned())
 	}
-	if details.GetSamlGroupSyncEnabled() != want.GetSamlGroupSyncEnabled() {
-		return fmt.Errorf("saml.saml_group_sync_enabled is %t, expected %t", details.GetSamlGroupSyncEnabled(), want.GetSamlGroupSyncEnabled())
-	}
 	return nil
 }
 
@@ -334,11 +378,11 @@ func (m *IDPConfigResourceModel) hasProvisioningSettings() bool {
 	return !saml.IDPEntityID.IsNull() && !saml.SSOURL.IsNull() && !saml.IDPSecurityCertificate.IsNull()
 }
 
-func (m *IDPConfigResourceModel) applyRequest(name string, active bool) *directoryv1alpha.ApplyIdpConfigRequest {
+func (m *IDPConfigResourceModel) applyRequest(name string, active, samlGroupSyncEnabled bool) *directoryv1alpha.ApplyIdpConfigRequest {
 	saml := m.samlSettings()
 	details := &directoryv1alpha.WorkforceSamlDetails{
 		WantAssertionSigned:  saml.WantAssertionSigned.ValueBool(),
-		SamlGroupSyncEnabled: saml.SAMLGroupSyncEnabled.ValueBool(),
+		SamlGroupSyncEnabled: samlGroupSyncEnabled,
 	}
 	if !saml.MetadataURL.IsNull() && !saml.MetadataURL.IsUnknown() {
 		details.SetMetadataUrl(saml.MetadataURL.ValueString())
@@ -366,14 +410,17 @@ func (r *IDPConfigResource) get(ctx context.Context, name string) (*directoryv1a
 // reported instead of what was requested. An apply response that did not
 // reflect the request is never returned, because it may be stale or omit
 // fields that proto3 then reports as zero values.
-func (r *IDPConfigResource) apply(ctx context.Context, data *IDPConfigResourceModel, name string) (applied bool, observed *directoryv1alpha.IdpConfig, err error) {
-	request := data.applyRequest(name, data.Active.ValueBool())
+func (r *IDPConfigResource) apply(ctx context.Context, data *IDPConfigResourceModel, name string, samlGroupSyncEnabled bool, kind idpConfigWriteKind) (applied bool, observed *directoryv1alpha.IdpConfig, err error) {
+	request := data.applyRequest(name, data.Active.ValueBool(), samlGroupSyncEnabled)
+	writes := r.writes()
+	writes.forget(name)
 	config, err := r.client.Directory.ApplyIdpConfig(ctx, request)
 	if err != nil {
 		return false, nil, err
 	}
 	responseErr := data.setFromApplied(config, request.GetIdpConfig())
 	if responseErr == nil {
+		writes.record(request.GetIdpConfig(), kind)
 		return true, nil, nil
 	}
 	readBack, readErr := readBackCreated(ctx, r.readBackPolicy, "IdP configuration", func(readCtx context.Context) (*directoryv1alpha.IdpConfig, error) {
@@ -388,7 +435,89 @@ func (r *IDPConfigResource) apply(ctx context.Context, data *IDPConfigResourceMo
 		}
 		return true, observed, fmt.Errorf("neither the apply response nor a subsequent read reflected the requested configuration (%s; read: %w)", responseErr.Error(), readBackErr)
 	}
+	writes.record(request.GetIdpConfig(), kind)
 	return true, nil, nil
+}
+
+// idpConfigWrites records, for each configuration name, the last
+// configuration that this provider instance applied and the Directory API
+// confirmed. GetIdpConfig reads from a replica that can trail a write.
+type idpConfigWrites struct {
+	mu   sync.Mutex
+	last map[string]idpConfigWrite
+}
+
+// idpConfigWriteKind names the operation that applied a recorded write.
+type idpConfigWriteKind int
+
+const (
+	idpConfigCreated idpConfigWriteKind = iota
+	idpConfigUpdated
+	idpConfigDeactivated
+)
+
+type idpConfigWrite struct {
+	config *directoryv1alpha.IdpConfig
+	kind   idpConfigWriteKind
+}
+
+type idpConfigWritesKey struct{}
+
+func (r *IDPConfigResource) writes() *idpConfigWrites {
+	value := r.client.InstanceState(idpConfigWritesKey{}, func() any {
+		return &idpConfigWrites{last: map[string]idpConfigWrite{}}
+	})
+	writes, _ := value.(*idpConfigWrites)
+	return writes
+}
+
+// forget runs before every apply, whose outcome is unknown until confirmed.
+func (w *idpConfigWrites) forget(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.last, name)
+}
+
+func (w *idpConfigWrites) record(config *directoryv1alpha.IdpConfig, kind idpConfigWriteKind) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.last[config.GetName()] = idpConfigWrite{config: proto.Clone(config).(*directoryv1alpha.IdpConfig), kind: kind}
+}
+
+func (w *idpConfigWrites) lookup(name string) (idpConfigWrite, bool) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	write, ok := w.last[name]
+	return write, ok
+}
+
+// sameExactSettings reports whether remote stores exactly the settings of
+// applied, including the hidden group sync value, whether or not it is active.
+func sameExactSettings(remote, applied *directoryv1alpha.IdpConfig) bool {
+	got, want := remote.GetWorkforceSaml(), applied.GetWorkforceSaml()
+	return remote.GetName() == applied.GetName() &&
+		got.GetMetadataUrl() == want.GetMetadataUrl() &&
+		got.GetIdpEntityId() == want.GetIdpEntityId() &&
+		got.GetSsoUrl() == want.GetSsoUrl() &&
+		got.GetIdpSecurityCertificate() == want.GetIdpSecurityCertificate() &&
+		got.GetWantAssertionSigned() == want.GetWantAssertionSigned() &&
+		got.GetSamlGroupSyncEnabled() == want.GetSamlGroupSyncEnabled()
+}
+
+// deactivationPending reports whether remote, read as active, could be a
+// stale read of the configuration that Delete in this provider instance last
+// deactivated for its name. A matching read is not proof of a stale read,
+// because someone may have reactivated the same settings since.
+func (w *idpConfigWrites) deactivationPending(remote *directoryv1alpha.IdpConfig) bool {
+	write, ok := w.lookup(remote.GetName())
+	return ok && write.kind == idpConfigDeactivated && sameExactSettings(remote, write.config)
+}
+
+// created reports whether remote is the configuration that Create in this
+// provider instance applied last for its name.
+func (w *idpConfigWrites) created(remote *directoryv1alpha.IdpConfig) bool {
+	write, ok := w.lookup(remote.GetName())
+	return ok && write.kind == idpConfigCreated && checkApplied(remote, write.config) == nil
 }
 
 var idpConfigLocks sync.Map
@@ -405,28 +534,86 @@ func lockIDPConfig(name string) (unlock func()) {
 
 // ensureCreatable refuses to take over an active configuration so Create
 // never silently replaces live single sign-on. An inactive configuration,
-// including the one left by destroying this resource, may be overwritten.
-func (r *IDPConfigResource) ensureCreatable(ctx context.Context, organizationID, name string, diagnostics *diag.Diagnostics) bool {
+// including the one left by destroying this resource, may be overwritten. It
+// returns the configuration to overwrite, if any.
+func (r *IDPConfigResource) ensureCreatable(ctx context.Context, organizationID, name string, diagnostics *diag.Diagnostics) (*directoryv1alpha.IdpConfig, bool) {
 	existing, err := r.get(ctx, name)
 	if err != nil {
 		if coreweave.IsNotFoundError(err) {
-			return true
+			return nil, true
 		}
 		coreweave.HandleAPIError(ctx, err, diagnostics)
-		return false
+		return nil, false
 	}
 	if err := checkIDPConfigName(existing, name); err != nil {
 		diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid IdP configuration while Terraform checked for an existing configuration: %s. Terraform did not apply any changes.", err))
-		return false
+		return nil, false
 	}
-	if existing.GetActive() {
+	if !existing.GetActive() {
+		return existing, true
+	}
+	// Replacing this resource deactivates the configuration just before this
+	// read, which can still report it as active.
+	if r.writes().deactivationPending(existing) {
+		return r.awaitDeactivation(ctx, organizationID, name, diagnostics)
+	}
+	addIDPConfigExistsError(organizationID, name, diagnostics)
+	return nil, false
+}
+
+func addIDPConfigExistsError(organizationID, name string, diagnostics *diag.Diagnostics) {
+	diagnostics.AddError(
+		"IdP Configuration Already Exists",
+		fmt.Sprintf("Organization %q already has an active IdP configuration, and Terraform will not overwrite live single sign-on settings it does not manage. To manage the existing configuration, import it with `terraform import <resource-address> %s` (or an `import` block with that ID) and then apply. To replace it, deactivate it first. The Directory API can briefly still report a configuration deactivated moments ago as active, for example right after destroying this resource in a separate Terraform run; if so, retry the apply. This error also occurs when this resource is replaced with `create_before_destroy`, which it does not support because each organization has a single IdP configuration.", organizationID, name),
+	)
+}
+
+var errIDPConfigReactivated = errors.New("the IdP configuration is active with other settings")
+
+// awaitDeactivation rereads name, which Delete in this provider instance
+// deactivated but a read still reports as active with the same settings,
+// until a read reports it inactive or absent. It never proceeds on a read that
+// reports it active. It returns the configuration to overwrite, if any.
+func (r *IDPConfigResource) awaitDeactivation(ctx context.Context, organizationID, name string, diagnostics *diag.Diagnostics) (*directoryv1alpha.IdpConfig, bool) {
+	writes := r.writes()
+	config, err := readBackCreated(ctx, r.readBackPolicy, "IdP configuration deactivation", func(readCtx context.Context) (*directoryv1alpha.IdpConfig, error) {
+		config, err := r.get(readCtx, name)
+		if coreweave.IsNotFoundError(err) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if err := checkIDPConfigName(config, name); err != nil {
+			return nil, err
+		}
+		switch {
+		case !config.GetActive():
+			return config, nil
+		case writes.deactivationPending(config):
+			// readBackCreated retries only NotFound.
+			return nil, connect.NewError(connect.CodeNotFound, "the IdP configuration is still active")
+		default:
+			return nil, errIDPConfigReactivated
+		}
+	})
+	var apiErr *connect.Error
+	switch {
+	case err == nil:
+		return config, true
+	case errors.Is(err, errIDPConfigReactivated):
+		addIDPConfigExistsError(organizationID, name, diagnostics)
+	case ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
 		diagnostics.AddError(
 			"IdP Configuration Already Exists",
-			fmt.Sprintf("Organization %q already has an active IdP configuration, and Terraform will not overwrite live single sign-on settings it does not manage. To manage the existing configuration, import it with `terraform import <resource-address> %s` (or an `import` block with that ID) and then apply. To replace it, deactivate it first. This error also occurs when this resource is replaced with `create_before_destroy`, which it does not support because each organization has a single IdP configuration.", organizationID, name),
+			fmt.Sprintf("Organization %q has an active IdP configuration. Terraform deactivated it earlier in this run, for example to replace this resource, and waited %s for the deactivation to become visible, but the Directory API still reports the configuration as active, so it may have been reactivated outside Terraform. Terraform did not change it. To manage the active configuration, import it with `terraform import <resource-address> %s` (or an `import` block with that ID) and then apply. To replace it, deactivate it and retry the apply.", organizationID, r.readBackPolicy.timeout, name),
 		)
-		return false
+	case errors.As(err, &apiErr):
+		coreweave.HandleAPIError(ctx, err, diagnostics)
+	default:
+		diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid IdP configuration while Terraform waited for its deactivation to become visible: %s. Terraform did not apply any changes.", err))
 	}
-	return true
+	return nil, false
 }
 
 func (r *IDPConfigResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -437,10 +624,15 @@ func (r *IDPConfigResource) Create(ctx context.Context, req resource.CreateReque
 	}
 	name := idpConfigName(data.OrganizationID.ValueString())
 	defer lockIDPConfig(name)()
-	if !r.ensureCreatable(ctx, data.OrganizationID.ValueString(), name, &resp.Diagnostics) {
+	existing, creatable := r.ensureCreatable(ctx, data.OrganizationID.ValueString(), name, &resp.Diagnostics)
+	if !creatable {
 		return
 	}
-	applied, observed, err := r.apply(ctx, &data, name)
+	// Group sync is intentionally not exposed by this provider while the
+	// capability remains feature-gated. ApplyIdpConfig replaces the entire
+	// singleton, so preserve an existing hidden value instead of resetting it.
+	samlGroupSyncEnabled := existing != nil && existing.GetWorkforceSaml().GetSamlGroupSyncEnabled()
+	applied, observed, err := r.apply(ctx, &data, name, samlGroupSyncEnabled, idpConfigCreated)
 	if err != nil && !applied {
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
@@ -507,7 +699,19 @@ func (r *IDPConfigResource) Update(ctx context.Context, req resource.UpdateReque
 	}
 	name := idpConfigName(data.OrganizationID.ValueString())
 	defer lockIDPConfig(name)()
-	applied, observed, err := r.apply(ctx, &data, name)
+	remote, err := r.get(ctx, name)
+	if err != nil && !coreweave.IsNotFoundError(err) {
+		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
+		return
+	}
+	if remote != nil {
+		if err := checkIDPConfigName(remote, name); err != nil {
+			resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid IdP configuration before update: %s. Terraform did not apply any changes.", err))
+			return
+		}
+	}
+	samlGroupSyncEnabled := remote != nil && remote.GetWorkforceSaml().GetSamlGroupSyncEnabled()
+	applied, observed, err := r.apply(ctx, &data, name, samlGroupSyncEnabled, idpConfigUpdated)
 	if err != nil && !applied {
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
@@ -548,6 +752,13 @@ func (r *IDPConfigResource) Delete(ctx context.Context, req resource.DeleteReque
 	if !remote.GetActive() {
 		return
 	}
+	if r.writes().created(remote) {
+		resp.Diagnostics.AddWarning(
+			"IdP Configuration Left Active",
+			fmt.Sprintf("Terraform removed %q from state without deactivating it because the active remote configuration is the one Terraform applied earlier in this run for another resource instance, for example the replacement created with `create_before_destroy`, which deactivating it would disable. Deactivate it outside Terraform if single sign-on should be disabled.", name),
+		)
+		return
+	}
 
 	// ApplyIdpConfig replaces the whole configuration, so deactivate with the
 	// remote settings to never rewrite them.
@@ -556,27 +767,90 @@ func (r *IDPConfigResource) Delete(ctx context.Context, req resource.DeleteReque
 		resp.Diagnostics.AddError("Unexpected API Response", err.Error())
 		return
 	}
-	if !deactivation.hasProvisioningSettings() {
-		resp.Diagnostics.AddError("Unable to Deactivate IdP Configuration", fmt.Sprintf("IdP configuration %q is active but has no complete provisioning settings, and Terraform will not replace them to deactivate it. Terraform retained the resource in state. To continue, do one of the following, then retry the operation: keep or restore the resource block in your configuration and run `terraform apply` to restore its settings, after running `terraform untaint <resource-address>` if the resource is tainted, for example by a failed create, because replacing it requires this deactivation; deactivate the configuration outside Terraform; or run `terraform state rm <resource-address>` to stop managing it and leave it active.", name))
-		return
-	}
-	deactivationRequest := deactivation.applyRequest(name, false)
-	if err := checkApplied(remote, data.applyRequest(name, data.Active.ValueBool()).GetIdpConfig()); err != nil {
+	if err := data.differenceFrom(&deactivation); err != nil {
 		resp.Diagnostics.AddWarning(
 			"IdP Configuration Left Active",
 			fmt.Sprintf("Terraform removed %q from state without deactivating it because the active remote configuration no longer matches this resource: %s. Another configuration was applied since Terraform last read it, for example by a replacement created with `create_before_destroy` or by a change outside Terraform. Deactivate it outside Terraform if single sign-on should be disabled.", name, err),
 		)
 		return
 	}
+	if refusal := deactivationRefusal(remote, &deactivation); refusal != "" {
+		resp.Diagnostics.AddError("Unable to Deactivate IdP Configuration", refusal)
+		return
+	}
+	r.deactivate(ctx, deactivation.applyRequest(name, false, remote.GetWorkforceSaml().GetSamlGroupSyncEnabled()), &resp.Diagnostics)
+}
 
-	config, err := r.client.Directory.ApplyIdpConfig(ctx, deactivationRequest)
+// differenceFrom reports the first difference between the state m and
+// remote, the remote configuration as setFromProto records it, using the
+// same equality as the attribute types. Settings that state does not hold,
+// such as incomplete provisioning settings, match when remote lacks them too.
+func (m *IDPConfigResourceModel) differenceFrom(remote *IDPConfigResourceModel) error {
+	if m.Active.ValueBool() != remote.Active.ValueBool() {
+		return fmt.Errorf("IdP configuration active is %t, expected %t", remote.Active.ValueBool(), m.Active.ValueBool())
+	}
+	state, current := m.samlSettings(), remote.samlSettings()
+	switch {
+	case !sameSettingValue(current.MetadataURL, state.MetadataURL):
+		return fmt.Errorf("saml.metadata_url does not match")
+	case !sameSettingValue(current.IDPEntityID, state.IDPEntityID):
+		return fmt.Errorf("saml.idp_entity_id does not match")
+	case !sameSettingValue(current.SSOURL, state.SSOURL):
+		return fmt.Errorf("saml.sso_url does not match")
+	case !sameSettingValue(current.IDPSecurityCertificate, state.IDPSecurityCertificate):
+		return fmt.Errorf("saml.idp_security_certificate does not match")
+	case current.WantAssertionSigned.ValueBool() != state.WantAssertionSigned.ValueBool():
+		return fmt.Errorf("saml.want_assertion_signed is %t, expected %t", current.WantAssertionSigned.ValueBool(), state.WantAssertionSigned.ValueBool())
+	}
+	return nil
+}
+
+func sameSettingValue[N stringNormalizer](got, want normalizedStringValue[N]) bool {
+	if got.IsNull() || want.IsNull() {
+		return got.IsNull() == want.IsNull()
+	}
+	var normalizer N
+	return normalizer.normalize(got.ValueString()) == normalizer.normalize(want.ValueString())
+}
+
+// deactivationRefusal explains why Delete cannot deactivate remote, whose
+// settings deactivation holds, without rewriting its settings, or returns "".
+func deactivationRefusal(remote *directoryv1alpha.IdpConfig, deactivation *IDPConfigResourceModel) string {
+	name := remote.GetName()
+	if !deactivation.hasProvisioningSettings() {
+		return fmt.Sprintf("IdP configuration %q is active but has no complete provisioning settings, and Terraform will not replace them to deactivate it. Terraform retained the resource in state. To continue, do one of the following, then retry the operation: keep or restore the resource block in your configuration and run `terraform apply` to restore its settings, after running `terraform untaint <resource-address>` if the resource is tainted, for example by a failed create, because replacing it requires this deactivation; deactivate the configuration outside Terraform; or run `terraform state rm <resource-address>` to stop managing it and leave it active.", name)
+	}
+	// The CoreWeave console can store manual provisioning fields alongside a
+	// metadata URL, and its login uses the stored IdP entity ID to choose the
+	// identity provider in the metadata. ApplyIdpConfig rejects a request with
+	// both, so deactivating would erase the manual fields.
+	if details := remote.GetWorkforceSaml(); details.GetMetadataUrl() != "" &&
+		(details.GetIdpEntityId() != "" || details.GetSsoUrl() != "" || details.GetIdpSecurityCertificate() != "") {
+		return fmt.Sprintf("IdP configuration %q is active and stores manual provisioning settings, such as an IdP entity ID, alongside its metadata URL. The Directory API accepts only one of the two in a request, so deactivating the configuration through it would erase the manual settings, and single sign-on uses a stored IdP entity ID to choose the identity provider described by the metadata. Terraform will not rewrite them to deactivate it and retained the resource in state. To continue, do one of the following, then retry the operation: deactivate the configuration outside Terraform, for example in the CoreWeave console; or run `terraform state rm <resource-address>` to stop managing it and leave it active.", name)
+	}
+	return ""
+}
+
+// deactivate applies request, which deactivates the remote configuration with
+// its current settings, and confirms the result.
+func (r *IDPConfigResource) deactivate(ctx context.Context, request *directoryv1alpha.ApplyIdpConfigRequest, diagnostics *diag.Diagnostics) {
+	name := request.GetIdpConfig().GetName()
+	writes := r.writes()
+	writes.forget(name)
+	config, err := r.client.Directory.ApplyIdpConfig(ctx, request)
 	if err != nil {
-		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
+		var apiErr *connect.Error
+		if errors.As(err, &apiErr) && apiErr.Code() == connect.CodeInvalidArgument {
+			diagnostics.AddError("Unable to Deactivate IdP Configuration", fmt.Sprintf("The Directory API rejected the request to deactivate IdP configuration %q: %s. Deactivating sends the configuration's current settings, which the API validates like any other apply, so it rejects the request while those settings are no longer valid, for example after the IdP security certificate expired. The configuration is still active, and Terraform retained the resource in state. To continue, do one of the following, then retry the operation: keep or restore the resource block in your configuration with settings the API accepts, such as a current certificate, and run `terraform apply`, after running `terraform untaint <resource-address>` if the resource is tainted; deactivate the configuration outside Terraform; or run `terraform state rm <resource-address>` to stop managing it and leave it active.", name, rejectionMessage(apiErr)))
+			return
+		}
+		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return
 	}
 	// proto3 reports a missing active field as false, so only a response
 	// echoing the full deactivated configuration confirms it.
-	if checkApplied(config, deactivationRequest.GetIdpConfig()) == nil {
+	if checkApplied(config, request.GetIdpConfig()) == nil {
+		writes.record(request.GetIdpConfig(), idpConfigDeactivated)
 		return
 	}
 	confirmed, err := r.get(ctx, name)
@@ -584,12 +858,29 @@ func (r *IDPConfigResource) Delete(ctx context.Context, req resource.DeleteReque
 		if coreweave.IsNotFoundError(err) {
 			return
 		}
-		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
+		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return
 	}
 	if checkIDPConfigName(confirmed, name) != nil || confirmed.GetActive() {
-		resp.Diagnostics.AddError("Unable to Deactivate IdP Configuration", "The Directory API accepted the deactivation request, but Terraform could not confirm that the IdP configuration became inactive. Terraform retained the resource in state so the operation can be retried.")
+		diagnostics.AddError("Unable to Deactivate IdP Configuration", "The Directory API accepted the deactivation request, but Terraform could not confirm that the IdP configuration became inactive. Terraform retained the resource in state so the operation can be retried.")
+		return
 	}
+	writes.record(request.GetIdpConfig(), idpConfigDeactivated)
+}
+
+// rejectionMessage returns the message of a request validation error with
+// the field violations the API reported.
+func rejectionMessage(err *connect.Error) string {
+	parts := []string{err.Message()}
+	for _, detail := range err.Details() {
+		value, valueErr := connectproto.UnmarshalErrorDetail(detail)
+		if badRequest, ok := value.(*errdetails.BadRequest); valueErr == nil && ok {
+			for _, violation := range badRequest.GetFieldViolations() {
+				parts = append(parts, violation.GetField()+": "+violation.GetDescription())
+			}
+		}
+	}
+	return strings.Join(parts, ": ")
 }
 
 func (r *IDPConfigResource) ImportState(ctx context.Context, req resource.ImportStateRequest, resp *resource.ImportStateResponse) {
