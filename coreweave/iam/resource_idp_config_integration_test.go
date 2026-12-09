@@ -1834,8 +1834,10 @@ resource "coreweave_iam_idp_config" "b" {
 }
 
 // lagAfterActiveApply makes the reads after the first active apply report the
-// configuration from before it, as a replica that trails the write does.
-func (s *idpConfigTestServer) lagAfterActiveApply() {
+// configuration from before it, as a replica that trails the write does. If
+// unconfirmed, the apply responds with nothing and the read back fails first,
+// so the API never confirms the write.
+func (s *idpConfigTestServer) lagAfterActiveApply(unconfirmed bool) {
 	s.update(func(s *idpConfigTestServer) {
 		s.applyHook = func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool) {
 			if !input.GetActive() {
@@ -1855,25 +1857,34 @@ func (s *idpConfigTestServer) lagAfterActiveApply() {
 					return proto.Clone(previous).(*directoryv1alpha.IdpConfig), true
 				}
 			}
+			if unconfirmed {
+				s.failGets = 1
+				return nil, true
+			}
 			return proto.Clone(stored).(*directoryv1alpha.IdpConfig), true
 		}
 	})
 }
 
 func TestIDPConfigResourceRefusesSecondCreateWhenReadTrailsFirst(t *testing.T) {
-	tests := map[string]*directoryv1alpha.IdpConfig{
-		"organization had no configuration": nil,
-		"organization had an inactive configuration": func() *directoryv1alpha.IdpConfig {
-			config := existingActiveIDPConfig()
-			config.Active = false
-			return config
-		}(),
+	inactive := existingActiveIDPConfig()
+	inactive.Active = false
+	tests := map[string]struct {
+		existing    *directoryv1alpha.IdpConfig
+		unconfirmed bool
+	}{
+		"organization had no configuration":                              {},
+		"organization had an inactive configuration":                     {existing: inactive},
+		"first create was not confirmed and organization had none":       {unconfirmed: true},
+		"first create was not confirmed and organization had an inactive": {existing: inactive, unconfirmed: true},
 	}
-	for name, existing := range tests {
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			service, server := startIDPConfigTestServer(t)
-			service.update(func(s *idpConfigTestServer) { s.config = existing })
-			service.lagAfterActiveApply()
+			if test.existing != nil {
+				service.update(func(s *idpConfigTestServer) { s.config = proto.Clone(test.existing).(*directoryv1alpha.IdpConfig) })
+			}
+			service.lagAfterActiveApply(test.unconfirmed)
 			config := idpConfigProviderOnly(server.URL) + `
 resource "coreweave_iam_idp_config" "a" {
   organization_id = "a1b2c3"
@@ -1972,6 +1983,56 @@ func TestIDPConfigResourceIgnoresSAMLGroupSyncDifferences(t *testing.T) {
 			})
 		})
 	}
+}
+
+// The Directory API cannot delete a configuration, so an update whose read
+// reports one in state absent must not apply without its current settings.
+func TestIDPConfigResourceUpdateRefusesWhenReadReportsConfigAbsent(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	config := idpConfigMetadata(server.URL)
+	changed := idpConfig(server.URL, samlBody(true, `    metadata_url = "https://idp.example.com/metadata"`))
+	var stored *directoryv1alpha.IdpConfig
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkDeactivated,
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					service.update(func(s *idpConfigTestServer) {
+						s.config.GetWorkforceSaml().SamlGroupSyncEnabled = true
+						stored = proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+						// The refresh sees the configuration and the update's
+						// own read does not.
+						s.getHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+							s.getHook = nil
+							s.notFoundGets = 1
+							return nil, false
+						}
+					})
+				},
+				Config:      changed,
+				ExpectError: regexp.MustCompile(`(?s)Unable to Update IdP Configuration.*does\s+not\s+exist.*did\s+not\s+apply\s+any\s+changes.*Retry\s+the\s+apply`),
+			},
+			{
+				PreConfig: func() {
+					if remote := service.snapshot(); !proto.Equal(remote, stored) {
+						t.Fatalf("the refused update changed the remote configuration: %v", remote)
+					}
+					if err := service.checkApplyCount(1)(nil); err != nil {
+						t.Fatal(err)
+					}
+				},
+				Config: changed,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(idpConfigResourceAddress, "saml.want_assertion_signed", "false"),
+					service.checkApplyCount(2),
+					service.checkSAMLGroupSyncEnabled(true),
+				),
+			},
+		},
+	})
 }
 
 // An update that keeps metadata_url cannot carry the manual settings the

@@ -427,9 +427,11 @@ func (r *IDPConfigResource) apply(ctx context.Context, data *IDPConfigResourceMo
 		return r.get(readCtx, name)
 	})
 	if readErr != nil {
+		writes.record(request.GetIdpConfig(), idpConfigUnconfirmed)
 		return true, nil, fmt.Errorf("returned an invalid response (%s), and reading it back failed: %w", responseErr.Error(), readErr)
 	}
 	if readBackErr := data.setFromApplied(readBack, request.GetIdpConfig()); readBackErr != nil {
+		writes.record(request.GetIdpConfig(), idpConfigUnconfirmed)
 		if checkIDPConfigName(readBack, name) == nil {
 			observed = readBack
 		}
@@ -441,7 +443,8 @@ func (r *IDPConfigResource) apply(ctx context.Context, data *IDPConfigResourceMo
 
 // idpConfigWrites records, for each configuration name, the last
 // configuration that this provider instance applied and the Directory API
-// confirmed. GetIdpConfig reads from a replica that can trail a write.
+// accepted, and whether the API confirmed it. GetIdpConfig reads from a
+// replica that can trail a write.
 type idpConfigWrites struct {
 	mu   sync.Mutex
 	last map[string]idpConfigWrite
@@ -454,6 +457,9 @@ const (
 	idpConfigCreated idpConfigWriteKind = iota
 	idpConfigUpdated
 	idpConfigDeactivated
+	// idpConfigUnconfirmed is a create or update that ApplyIdpConfig accepted
+	// but neither its response nor a read confirmed.
+	idpConfigUnconfirmed
 )
 
 type idpConfigWrite struct {
@@ -513,8 +519,9 @@ func (w *idpConfigWrites) deactivationPending(remote *directoryv1alpha.IdpConfig
 	return ok && write.kind == idpConfigDeactivated && sameExactSettings(remote, write.config)
 }
 
-// appliedActive reports whether the last write this provider instance
-// confirmed for name was a create or update that activated it.
+// appliedActive reports whether the last write the Directory API accepted
+// from this provider instance for name, confirmed or not, was a create or
+// update that activated it.
 func (w *idpConfigWrites) appliedActive(name string) bool {
 	write, ok := w.lookup(name)
 	return ok && write.kind != idpConfigDeactivated && write.config.GetActive()
@@ -715,23 +722,27 @@ func (r *IDPConfigResource) Update(ctx context.Context, req resource.UpdateReque
 	name := idpConfigName(data.OrganizationID.ValueString())
 	defer lockIDPConfig(name)()
 	remote, err := r.get(ctx, name)
-	if err != nil && !coreweave.IsNotFoundError(err) {
+	if coreweave.IsNotFoundError(err) {
+		// The Directory API cannot delete a configuration, so a configuration
+		// in state that a read reports absent is a read trailing a write.
+		resp.State.Raw = req.State.Raw
+		resp.Diagnostics.AddError("Unable to Update IdP Configuration", fmt.Sprintf("The Directory API reported that IdP configuration %q does not exist, although Terraform state has it and the API cannot delete it, so the read most likely trails a recent change. Applying the update without the current settings could erase settings Terraform does not manage, so Terraform did not apply any changes and kept the prior state. Retry the apply.", name))
+		return
+	}
+	if err != nil {
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
 	}
-	if remote != nil {
-		if err := checkIDPConfigName(remote, name); err != nil {
-			resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid IdP configuration before update: %s. Terraform did not apply any changes.", err))
-			return
-		}
+	if err := checkIDPConfigName(remote, name); err != nil {
+		resp.Diagnostics.AddError("Unexpected API Response", fmt.Sprintf("The Directory API returned an invalid IdP configuration before update: %s. Terraform did not apply any changes.", err))
+		return
 	}
 	if storesManualSettingsBesideMetadataURL(remote) && !data.samlSettings().MetadataURL.IsNull() {
 		resp.State.Raw = req.State.Raw
 		resp.Diagnostics.AddError("Unable to Update IdP Configuration", fmt.Sprintf("IdP configuration %q stores manual provisioning settings, such as an IdP entity ID, alongside its metadata URL. The Directory API accepts only one of the two in a request, so applying this update with `saml.metadata_url` would erase the manual settings, and single sign-on uses a stored IdP entity ID to choose the identity provider described by the metadata. Terraform did not apply any changes. To continue, do one of the following, then retry the apply: remove the manual settings outside Terraform, for example in the CoreWeave console; or configure `saml.idp_entity_id`, `saml.sso_url`, and `saml.idp_security_certificate` instead of `saml.metadata_url` to replace the metadata URL with manual provisioning.", name))
 		return
 	}
-	samlGroupSyncEnabled := remote != nil && remote.GetWorkforceSaml().GetSamlGroupSyncEnabled()
-	applied, observed, err := r.apply(ctx, &data, name, samlGroupSyncEnabled, idpConfigUpdated)
+	applied, observed, err := r.apply(ctx, &data, name, remote.GetWorkforceSaml().GetSamlGroupSyncEnabled(), idpConfigUpdated)
 	if err != nil && !applied {
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
