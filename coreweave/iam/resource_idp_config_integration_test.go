@@ -689,6 +689,97 @@ func TestIDPConfigResourceDestroyKeepsStateWhenDeactivationIsNotConfirmed(t *tes
 	}
 }
 
+func TestIDPConfigResourceDestroyConfirmsDeactivationOnlyWithFullRead(t *testing.T) {
+	nameOnly := &directoryv1alpha.IdpConfig{Name: idpConfigTestName}
+	// unconfirmed answers the deactivation with a name-only response without
+	// storing it, then lets reads report what read returns.
+	unconfirmed := func(read func(s *idpConfigTestServer)) func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool) {
+		return func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool) {
+			if input.GetActive() {
+				return nil, false
+			}
+			read(s)
+			return proto.Clone(nameOnly).(*directoryv1alpha.IdpConfig), true
+		}
+	}
+	tests := map[string]func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool){
+		"name-only confirming read": unconfirmed(func(s *idpConfigTestServer) {
+			s.getHook = func(*idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+				return proto.Clone(nameOnly).(*directoryv1alpha.IdpConfig), true
+			}
+		}),
+		"confirming reads report it absent until the read-back times out": unconfirmed(func(s *idpConfigTestServer) {
+			s.notFoundGets = 1 << 20
+		}),
+	}
+	for name, applyHook := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			config := idpConfigMetadata(server.URL)
+
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: idpConfigProviderFactories(200 * time.Millisecond),
+				CheckDestroy:             service.checkDeactivated,
+				Steps: []tfresource.TestStep{
+					{Config: config},
+					{
+						PreConfig:   func() { service.update(func(s *idpConfigTestServer) { s.applyHook = applyHook }) },
+						Config:      config,
+						Destroy:     true,
+						ExpectError: regexp.MustCompile(`(?s)Unable to Deactivate IdP Configuration.*could\s+not\s+confirm`),
+					},
+					{
+						PreConfig: func() {
+							service.update(func(s *idpConfigTestServer) {
+								s.applyHook = nil
+								s.getHook = nil
+								s.notFoundGets = 0
+							})
+						},
+						Config:           config,
+						ConfigPlanChecks: idpConfigEmptyPlan,
+						Check:            service.checkActive,
+					},
+				},
+			})
+		})
+	}
+
+	t.Run("confirming read reports it absent briefly", func(t *testing.T) {
+		service, server := startIDPConfigTestServer(t)
+		config := idpConfigMetadata(server.URL)
+
+		tfresource.UnitTest(t, tfresource.TestCase{
+			ProtoV6ProviderFactories: idpConfigProviderFactories(5 * time.Second),
+			CheckDestroy: tfresource.ComposeAggregateTestCheckFunc(
+				service.checkDeactivated,
+				service.checkApplyCount(2),
+			),
+			Steps: []tfresource.TestStep{
+				{Config: config},
+				{
+					PreConfig: func() {
+						service.update(func(s *idpConfigTestServer) {
+							s.applyHook = func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (*directoryv1alpha.IdpConfig, bool) {
+								if input.GetActive() {
+									return nil, false
+								}
+								if _, err := s.store(input); err != nil {
+									panic(err)
+								}
+								s.notFoundGets = 2
+								return proto.Clone(nameOnly).(*directoryv1alpha.IdpConfig), true
+							}
+						})
+					},
+					Config:  config,
+					Destroy: true,
+				},
+			},
+		})
+	})
+}
+
 func TestIDPConfigResourceDestroyTargetsStateName(t *testing.T) {
 	service, server := startIDPConfigTestServer(t)
 	config := idpConfigMetadata(server.URL)
