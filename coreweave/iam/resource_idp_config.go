@@ -701,6 +701,14 @@ func (r *IDPConfigResource) Read(ctx context.Context, req resource.ReadRequest, 
 	if err != nil {
 		if coreweave.IsNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
+			// Only state from ImportState lacks active, and for an import
+			// Terraform itself reports that the configuration does not exist.
+			if !data.Active.IsNull() {
+				resp.Diagnostics.AddWarning(
+					"IdP Configuration Not Found",
+					fmt.Sprintf("The Directory API reported no IdP configuration %q for organization %q, so Terraform removed it from state. The API has no way to delete an IdP configuration, so the read may trail a recent change, and the configuration may still exist and be active. If it does, import it again with `terraform import <resource-address> %s` (or an `import` block with that ID).", name, data.OrganizationID.ValueString(), name),
+				)
+			}
 			return
 		}
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
@@ -771,6 +779,10 @@ func (r *IDPConfigResource) Delete(ctx context.Context, req resource.DeleteReque
 	remote, err := r.get(ctx, name)
 	if err != nil {
 		if coreweave.IsNotFoundError(err) {
+			resp.Diagnostics.AddWarning(
+				"IdP Configuration Not Found",
+				fmt.Sprintf("The Directory API reported no IdP configuration %q for organization %q, so Terraform removed it from state without deactivating it. The API has no way to delete an IdP configuration, so the read may trail a recent change, and the configuration may still exist and be active. If it does and single sign-on should be disabled, deactivate it outside Terraform, for example in the CoreWeave console, or import it with `terraform import <resource-address> %s` and destroy it again.", name, data.OrganizationID.ValueString(), name),
+			)
 			return
 		}
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
