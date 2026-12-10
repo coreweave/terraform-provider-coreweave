@@ -50,6 +50,10 @@ Optional:
 
 - `servers` (Set of String) The DNS servers advertised to DHCP clients within the VPC.
 
+Read-Only:
+
+- `search_domains` (List of String) The DNS search domains advertised to DHCP clients within the VPC, in order of resolution precedence.
+
 
 
 <a id="nestedatt--egress"></a>
@@ -94,4 +98,5 @@ Read-Only:
 Read-Only:
 
 - `name` (String)
+- `type` (String) The intended use of the prefix; null when no type is assigned.
 - `value` (String)

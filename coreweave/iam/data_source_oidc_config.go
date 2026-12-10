@@ -1,4 +1,4 @@
-package workloadfederation
+package iam
 
 import (
 	"context"

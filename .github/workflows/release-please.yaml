@@ -15,16 +15,31 @@ concurrency:
 jobs:
   release-please:
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: cw-static-pub-x64-4c
+    environment: release
+    # Release PRs are opened by cw-release-helper-public, the only actor allowed to
+    # write release-please--branches--main (ruleset 28027057). GITHUB_TOKEN stays read-only.
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
     steps:
+      - name: Fetch release app credentials
+        id: doppler
+        uses: dopplerhq/secrets-fetch-action@6f470bbb4b6a3e200e9e411a0642ad7b12c09324 # v1.3.1
+        with:
+          doppler-token: ${{ secrets.DOPPLER_RELEASE_HELPER_TOKEN }}
+
+      - name: Mint release app token
+        id: app-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ steps.doppler.outputs.CW_RELEASE_HELPER_PUBLIC_CLIENTID }}
+          private-key: ${{ steps.doppler.outputs.CW_RELEASE_HELPER_PUBLIC_APP_KEY }}
+          repositories: ${{ github.event.repository.name }}
+
       - name: Run Release Please
         uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
-          # Workflow-created PRs require approval directly in the PR merge box.
-          token: ${{ github.token }}
+          token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
           skip-github-release: true

@@ -6,6 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"strconv"
 	"time"
 
 	networkingv1beta1 "buf.build/gen/go/coreweave/networking/protocolbuffers/go/coreweave/networking/v1beta1"
@@ -15,6 +18,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework-nettypes/cidrtypes"
 	"github.com/hashicorp/terraform-plugin-framework-validators/resourcevalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
@@ -30,6 +34,16 @@ import (
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/zclconf/go-cty/cty"
+	"google.golang.org/protobuf/types/known/fieldmaskpb"
+)
+
+// VPC update field mask paths
+const (
+	fieldPathVPCPrefixes      = "vpc_prefixes"
+	fieldPathIngress          = "ingress.disable_public_services"
+	fieldPathEgress           = "egress.disable_public_access"
+	fieldPathDNSServers       = "dhcp.dns.servers"
+	fieldPathDNSSearchDomains = "dhcp.dns.search_domains"
 )
 
 // Ensure provider defined types fully satisfy framework interfaces.
@@ -38,6 +52,8 @@ var (
 	_ resource.ResourceWithImportState      = &VpcResource{}
 	_ resource.ResourceWithConfigure        = &VpcResource{}
 	_ resource.ResourceWithConfigValidators = &VpcResource{}
+	_ resource.ResourceWithModifyPlan       = &VpcResource{}
+	_ resource.ResourceWithValidateConfig   = &VpcResource{}
 )
 
 var hostPrefixObjectType = types.ObjectType{
@@ -73,10 +89,16 @@ func (r *VpcResource) ConfigValidators(context.Context) []resource.ConfigValidat
 
 type VpcDhcpDnsResourceModel struct {
 	Servers types.Set `tfsdk:"servers"`
+	// SearchDomains is an ordered list: DNS resolution tries search domains in
+	// the order they are listed, so the order is semantically significant and
+	// must be preserved (unlike Servers, which is modeled as an unordered set).
+	SearchDomains types.List `tfsdk:"search_domains"`
 }
 
 func (v *VpcDhcpDnsResourceModel) IsEmpty() bool {
-	return v.Servers.IsNull() || len(v.Servers.Elements()) == 0
+	serversEmpty := v.Servers.IsNull() || len(v.Servers.Elements()) == 0
+	searchDomainsEmpty := v.SearchDomains.IsNull() || len(v.SearchDomains.Elements()) == 0
+	return serversEmpty && searchDomainsEmpty
 }
 
 type VpcDhcpResourceModel struct {
@@ -91,23 +113,77 @@ func (v *VpcDhcpResourceModel) IsEmpty() bool {
 	return v.Dns.IsEmpty()
 }
 
+// Set populates the model from the API response. The receiver is expected to
+// already hold the prior (planned or state) value so that, when the API returns
+// an empty collection, the null-versus-empty representation the practitioner
+// configured can be preserved. The API cannot distinguish a null collection
+// from an empty one, so blindly decoding its response would flip null to empty
+// (or vice versa) and trip Terraform's inconsistent-result-after-apply check.
 func (v *VpcDhcpResourceModel) Set(dhcp *networkingv1beta1.DHCP) {
-	if dhcp == nil {
+	prior := v.Dns
+
+	var apiDns *networkingv1beta1.DHCP_DNS
+	if dhcp != nil {
+		apiDns = dhcp.Dns
+	}
+
+	// Keep an explicitly configured DNS block even when the API omits the empty
+	// submessage; only drop it when it was neither configured nor returned.
+	// Otherwise a configured empty object would collapse to null and trip
+	// Terraform's inconsistent-result-after-apply check.
+	if prior == nil && apiDns == nil {
+		v.Dns = nil
 		return
 	}
 
-	if dhcp.Dns != nil {
-		v.Dns = &VpcDhcpDnsResourceModel{}
+	var servers, searchDomains []string
+	if apiDns != nil {
+		servers = apiDns.Servers
+		searchDomains = apiDns.SearchDomains
+	}
 
-		servers := make([]attr.Value, len(dhcp.Dns.Servers))
-		for i, s := range dhcp.Dns.Servers {
-			servers[i] = types.StringValue(s)
+	v.Dns = &VpcDhcpDnsResourceModel{
+		Servers:       serversFromAPI(prior, servers),
+		SearchDomains: searchDomainsFromAPI(prior, searchDomains),
+	}
+}
+
+// serversFromAPI builds the servers set from the API response. When the API
+// returns no servers it mirrors the prior value's null-versus-empty
+// representation, defaulting to null when there is no prior value (e.g. during
+// import) so the result matches what create/update stores for omitted servers.
+func serversFromAPI(prior *VpcDhcpDnsResourceModel, values []string) types.Set {
+	if len(values) == 0 {
+		if prior == nil || prior.Servers.IsNull() {
+			return types.SetNull(types.StringType)
 		}
-		ds := types.SetValueMust(types.StringType, servers)
-		v.Dns.Servers = ds
-
-		return
+		return types.SetValueMust(types.StringType, []attr.Value{})
 	}
+
+	elems := make([]attr.Value, len(values))
+	for i, s := range values {
+		elems[i] = types.StringValue(s)
+	}
+	return types.SetValueMust(types.StringType, elems)
+}
+
+// searchDomainsFromAPI builds the ordered search-domain list from the API
+// response. When the API returns no entries it mirrors the prior value's
+// null-versus-empty representation, defaulting to null when there is no prior
+// value.
+func searchDomainsFromAPI(prior *VpcDhcpDnsResourceModel, values []string) types.List {
+	if len(values) == 0 {
+		if prior == nil || prior.SearchDomains.IsNull() {
+			return types.ListNull(types.StringType)
+		}
+		return types.ListValueMust(types.StringType, []attr.Value{})
+	}
+
+	elems := make([]attr.Value, len(values))
+	for i, sd := range values {
+		elems[i] = types.StringValue(sd)
+	}
+	return types.ListValueMust(types.StringType, elems)
 }
 
 type HostPrefixResourceModel struct {
@@ -203,15 +279,28 @@ func (hp *HostPrefixResourceModel) Set(prefix *networkingv1beta1.HostPrefix) {
 }
 
 type VpcPrefixResourceModel struct {
+	Type  types.String `tfsdk:"type"`
 	Name  types.String `tfsdk:"name"`
 	Value types.String `tfsdk:"value"`
 }
 
-func (v *VpcPrefixResourceModel) ToProto() *networkingv1beta1.Prefix {
-	return &networkingv1beta1.Prefix{
-		Name:  v.Name.ValueString(),
-		Value: v.Value.ValueString(),
+// ToProto preserves omitted types and numeric enum values returned by newer APIs.
+func (v *VpcPrefixResourceModel) ToProto() (*networkingv1beta1.Prefix, diag.Diagnostics) {
+	var diagnostics diag.Diagnostics
+	prefix := &networkingv1beta1.Prefix{Name: v.Name.ValueString(), Value: v.Value.ValueString()}
+	if !v.Type.IsNull() && !v.Type.IsUnknown() {
+		value, ok := networkingv1beta1.Prefix_Type_value[v.Type.ValueString()]
+		if !ok {
+			numeric, err := strconv.ParseInt(v.Type.ValueString(), 10, 32)
+			if err != nil {
+				diagnostics.AddError("Invalid VPC prefix type", fmt.Sprintf("Invalid VPC prefix type: %s", v.Type.ValueString()))
+				return nil, diagnostics
+			}
+			value = int32(numeric)
+		}
+		prefix.Type = networkingv1beta1.Prefix_Type(value).Enum()
 	}
+	return prefix, diagnostics
 }
 
 func (v *VpcPrefixResourceModel) Set(prefix *networkingv1beta1.Prefix) {
@@ -221,6 +310,10 @@ func (v *VpcPrefixResourceModel) Set(prefix *networkingv1beta1.Prefix) {
 
 	v.Name = types.StringValue(prefix.Name)
 	v.Value = types.StringValue(prefix.Value)
+	v.Type = types.StringNull()
+	if prefix.Type != nil && prefix.GetType() != networkingv1beta1.Prefix_UNSPECIFIED {
+		v.Type = types.StringValue(prefix.GetType().String())
+	}
 }
 
 type VpcIngressResourceModel struct {
@@ -314,35 +407,45 @@ func (v *VpcResourceModel) Set(vpc *networkingv1beta1.VPC) (diagnostics diag.Dia
 		v.VpcPrefixes = vpcPrefixes
 	}
 
-	dhcp := VpcDhcpResourceModel{}
-	dhcp.Set(vpc.Dhcp)
-	// if there is any dhcp config returned from the API, set it
-	if !dhcp.IsEmpty() {
-		v.Dhcp = &dhcp
-	} else { // otherwise, remove it
+	// Decode DHCP in place so Set can read the prior value and preserve each
+	// collection's null-versus-empty representation when the API returns empty.
+	priorDhcp := v.Dhcp
+	if v.Dhcp == nil {
+		v.Dhcp = &VpcDhcpResourceModel{}
+	}
+	v.Dhcp.Set(vpc.Dhcp)
+	// Collapse to nil only when DHCP was neither explicitly configured nor
+	// returned by the API. An explicitly configured (possibly empty) block must
+	// survive, since dhcp is optional-not-computed and Terraform would reject a
+	// configured object collapsing to null as an inconsistent result.
+	if priorDhcp == nil && v.Dhcp.IsEmpty() {
 		v.Dhcp = nil
 	}
 	return diagnostics
 }
 
 func (v *VpcResourceModel) GetDhcp(ctx context.Context) (*networkingv1beta1.DHCP, diag.Diagnostics) {
-	if v.Dhcp == nil {
+	if v.Dhcp == nil || v.Dhcp.Dns == nil {
 		return nil, nil
 	}
 
 	var diagnostics diag.Diagnostics
 
-	ds := make([]string, 0)
-	diagnostics.Append(v.Dhcp.Dns.Servers.ElementsAs(ctx, &ds, false)...)
+	servers := make([]string, 0)
+	diagnostics.Append(v.Dhcp.Dns.Servers.ElementsAs(ctx, &servers, false)...)
 
-	dhcp := &networkingv1beta1.DHCP{
-		Dns: &networkingv1beta1.DHCP_DNS{
-			Servers: ds,
-		},
-	}
+	searchDomains := make([]string, 0)
+	diagnostics.Append(v.Dhcp.Dns.SearchDomains.ElementsAs(ctx, &searchDomains, false)...)
 
 	if diagnostics.HasError() {
 		return nil, diagnostics
+	}
+
+	dhcp := &networkingv1beta1.DHCP{
+		Dns: &networkingv1beta1.DHCP_DNS{
+			Servers:       servers,
+			SearchDomains: searchDomains,
+		},
 	}
 
 	return dhcp, diagnostics
@@ -372,16 +475,22 @@ func (v *VpcResourceModel) hostPrefixes(ctx context.Context) ([]*networkingv1bet
 	return hp, diagnostics
 }
 
-func (v *VpcResourceModel) vpcPrefixes() []*networkingv1beta1.Prefix {
+// vpcPrefixes converts all configured prefixes and accumulates enum diagnostics.
+func (v *VpcResourceModel) vpcPrefixes() ([]*networkingv1beta1.Prefix, diag.Diagnostics) {
+	var diagnostics diag.Diagnostics
 	vp := make([]*networkingv1beta1.Prefix, len(v.VpcPrefixes))
 	for i, p := range v.VpcPrefixes {
-		vp[i] = p.ToProto()
+		prefix, diags := p.ToProto()
+		diagnostics.Append(diags...)
+		vp[i] = prefix
 	}
-	return vp
+	return vp, diagnostics
 }
 
 func (v *VpcResourceModel) ToCreateRequest(ctx context.Context) (*networkingv1beta1.CreateVPCRequest, diag.Diagnostics) {
 	var diagnostics diag.Diagnostics
+	vpcPrefixes, prefixDiags := v.vpcPrefixes()
+	diagnostics.Append(prefixDiags...)
 
 	hostPrefixes, diags := v.hostPrefixes(ctx)
 	diagnostics.Append(diags...)
@@ -396,7 +505,7 @@ func (v *VpcResourceModel) ToCreateRequest(ctx context.Context) (*networkingv1be
 	req := &networkingv1beta1.CreateVPCRequest{
 		Name:         v.Name.ValueString(),
 		Zone:         v.Zone.ValueString(),
-		VpcPrefixes:  v.vpcPrefixes(),
+		VpcPrefixes:  vpcPrefixes,
 		HostPrefix:   v.HostPrefix.ValueString(),
 		HostPrefixes: hostPrefixes,
 		Ingress:      v.Ingress.ToProto(),
@@ -407,8 +516,96 @@ func (v *VpcResourceModel) ToCreateRequest(ctx context.Context) (*networkingv1be
 	return req, diagnostics
 }
 
-func (v *VpcResourceModel) ToUpdateRequest(ctx context.Context) (*networkingv1beta1.UpdateVPCRequest, diag.Diagnostics) {
+// The following accessors return a managed field's value in a null-safe way, so
+// that a missing parent block (a nil Ingress/Egress/Dhcp/Dns) compares equal to
+// an explicitly-null value when diffing plan against prior state.
+
+func (v *VpcResourceModel) ingressDisablePublicServices() types.Bool {
+	if v.Ingress == nil {
+		return types.BoolNull()
+	}
+	return v.Ingress.DisablePublicServices
+}
+
+func (v *VpcResourceModel) egressDisablePublicAccess() types.Bool {
+	if v.Egress == nil {
+		return types.BoolNull()
+	}
+	return v.Egress.DisablePublicAccess
+}
+
+func (v *VpcResourceModel) dnsServers() types.Set {
+	if v.Dhcp == nil || v.Dhcp.Dns == nil {
+		return types.SetNull(types.StringType)
+	}
+	return v.Dhcp.Dns.Servers
+}
+
+func (v *VpcResourceModel) dnsSearchDomains() types.List {
+	if v.Dhcp == nil || v.Dhcp.Dns == nil {
+		return types.ListNull(types.StringType)
+	}
+	return v.Dhcp.Dns.SearchDomains
+}
+
+// vpcPrefixesChanged reports whether the ordered VPC-prefix list differs between
+// plan and prior state. The server replaces the whole list on update, so any
+// difference in length, order, or an element's name/value/type is a change.
+func vpcPrefixesChanged(plan, state []VpcPrefixResourceModel) bool {
+	if len(plan) != len(state) {
+		return true
+	}
+
+	for i := range plan {
+		if !plan[i].Name.Equal(state[i].Name) {
+			return true
+		}
+
+		if !plan[i].Value.Equal(state[i].Value) {
+			return true
+		}
+
+		if !plan[i].Type.Equal(state[i].Type) {
+			return true
+		}
+	}
+
+	return false
+}
+
+// buildUpdateMask returns a field mask naming the managed fields whose planned
+// value differs from the prior state, so UpdateVPC touches only what changed.
+// Equality errs toward including a field (e.g. a null value versus an absent
+// parent block), which is a harmless no-op for every path except
+// search_domains — and that path can only differ for a zonal-backend VPC, where
+// masking it is supported.
+func buildUpdateMask(plan, state *VpcResourceModel) *fieldmaskpb.FieldMask {
+	var paths []string
+	if vpcPrefixesChanged(plan.VpcPrefixes, state.VpcPrefixes) {
+		paths = append(paths, fieldPathVPCPrefixes)
+	}
+	if !plan.ingressDisablePublicServices().Equal(state.ingressDisablePublicServices()) {
+		paths = append(paths, fieldPathIngress)
+	}
+	if !plan.egressDisablePublicAccess().Equal(state.egressDisablePublicAccess()) {
+		paths = append(paths, fieldPathEgress)
+	}
+	if !plan.dnsServers().Equal(state.dnsServers()) {
+		paths = append(paths, fieldPathDNSServers)
+	}
+	if !plan.dnsSearchDomains().Equal(state.dnsSearchDomains()) {
+		paths = append(paths, fieldPathDNSSearchDomains)
+	}
+	return &fieldmaskpb.FieldMask{Paths: paths}
+}
+
+// ToUpdateRequest builds the UpdateVPC request body and attaches the supplied
+// field mask. The caller computes the mask from the plan/state diff so the
+// request names only the fields that changed.
+func (v *VpcResourceModel) ToUpdateRequest(ctx context.Context, mask *fieldmaskpb.FieldMask) (*networkingv1beta1.UpdateVPCRequest, diag.Diagnostics) {
 	var diagnostics diag.Diagnostics
+	vpcPrefixes, prefixDiags := v.vpcPrefixes()
+	diagnostics.Append(prefixDiags...)
 
 	dhcp, diags := v.GetDhcp(ctx)
 	diagnostics.Append(diags...)
@@ -418,8 +615,9 @@ func (v *VpcResourceModel) ToUpdateRequest(ctx context.Context) (*networkingv1be
 	}
 
 	req := networkingv1beta1.UpdateVPCRequest{
+		UpdateMask:  mask,
 		Id:          v.Id.ValueString(),
-		VpcPrefixes: v.vpcPrefixes(),
+		VpcPrefixes: vpcPrefixes,
 		Ingress:     v.Ingress.ToProto(),
 		Egress:      v.Egress.ToProto(),
 		Dhcp:        dhcp,
@@ -463,6 +661,14 @@ func (r *VpcResource) Schema(ctx context.Context, req resource.SchemaRequest, re
 				MarkdownDescription: "A list of additional prefixes associated with the VPC. For example, CKS clusters use these prefixes for Pod and service CIDR ranges.",
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
+						"type": schema.StringAttribute{
+							Optional:            true,
+							Computed:            true,
+							MarkdownDescription: fmt.Sprintf("The intended use of the prefix. Must be one of: %s. Omit this attribute instead of setting `UNSPECIFIED`. When omitted on creation, the prefix has no type; when omitted on update, its existing type is preserved, including an untyped value, so unrelated changes do not invalidate references filtered by type. Prefix type changes are submitted as in-place updates and validated by the VPC API. Unsupported changes return an error during apply; they do not automatically replace the VPC. To change an immutable type, remove the prefix and apply, then re-add it with the new type and apply again. First remove any dependencies that prevent deleting the prefix; this can disrupt workloads using it.", coreweave.EnumMarkdownValues(networkingv1beta1.Prefix_Type_name, true)),
+							Validators: []validator.String{
+								stringvalidator.OneOf(slices.DeleteFunc(slices.Sorted(maps.Keys(networkingv1beta1.Prefix_Type_value)), func(name string) bool { return networkingv1beta1.Prefix_Type_value[name] == 0 })...),
+							},
+						},
 						"name": schema.StringAttribute{
 							Required: true,
 						},
@@ -572,6 +778,11 @@ func (r *VpcResource) Schema(ctx context.Context, req resource.SchemaRequest, re
 								MarkdownDescription: "The DNS servers to be used by DHCP clients within the VPC.",
 								ElementType:         types.StringType,
 							},
+							"search_domains": schema.ListAttribute{
+								Optional:            true,
+								MarkdownDescription: "The DNS search domains to be used by DHCP clients within the VPC, in order of resolution precedence. Each entry must be a unique, valid DNS name (RFC 1123) of at most 253 characters with no trailing dot, and at most 100 may be specified.",
+								ElementType:         types.StringType,
+							},
 						},
 					},
 				},
@@ -597,6 +808,88 @@ func (r *VpcResource) Configure(_ context.Context, req resource.ConfigureRequest
 	}
 
 	r.client = client
+}
+
+// validateVpcPrefixNames rejects duplicate known identities before name-based planning.
+func validateVpcPrefixNames(prefixes types.Set) (diagnostics diag.Diagnostics) {
+	names := make(map[string]bool, len(prefixes.Elements()))
+	for _, element := range prefixes.Elements() {
+		if element.IsNull() || element.IsUnknown() {
+			continue
+		}
+		name := element.(types.Object).Attributes()["name"].(types.String)
+		if name.IsNull() || name.IsUnknown() {
+			continue
+		}
+		if names[name.ValueString()] {
+			diagnostics.AddAttributeError(path.Root("vpc_prefixes"), "Duplicate VPC prefix name", fmt.Sprintf("VPC prefix names must be unique: %q is repeated.", name.ValueString()))
+		}
+		names[name.ValueString()] = true
+	}
+	return diagnostics
+}
+
+// ValidateConfig rejects duplicate known prefix names while deferring unresolved names.
+func (r *VpcResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var prefixes types.Set
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("vpc_prefixes"), &prefixes)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	resp.Diagnostics.Append(validateVpcPrefixNames(prefixes)...)
+}
+
+// ModifyPlan preserves omitted prefix types by name, including nulls, so unrelated updates keep downstream references known.
+// New prefixes with omitted types are untyped. Explicit types and unresolved identities remain subject to API validation.
+func (r *VpcResource) ModifyPlan(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse) {
+	if req.Plan.Raw.IsNull() {
+		return
+	}
+	prefixPath := path.Root("vpc_prefixes")
+	var statePrefixes, planPrefixes, configPrefixes types.Set
+	if !req.State.Raw.IsNull() {
+		resp.Diagnostics.Append(req.State.GetAttribute(ctx, prefixPath, &statePrefixes)...)
+	}
+	resp.Diagnostics.Append(req.Plan.GetAttribute(ctx, prefixPath, &planPrefixes)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, prefixPath, &configPrefixes)...)
+	resp.Diagnostics.Append(validateVpcPrefixNames(configPrefixes)...)
+	if resp.Diagnostics.HasError() || planPrefixes.IsNull() || planPrefixes.IsUnknown() {
+		return
+	}
+	existing := make(map[string]types.String, len(statePrefixes.Elements()))
+	for _, element := range statePrefixes.Elements() {
+		attrs := element.(types.Object).Attributes()
+		existing[attrs["name"].(types.String).ValueString()] = attrs["type"].(types.String)
+	}
+	omitted := make(map[string]bool, len(configPrefixes.Elements()))
+	for _, element := range configPrefixes.Elements() {
+		if element.IsNull() || element.IsUnknown() {
+			continue
+		}
+		attrs := element.(types.Object).Attributes()
+		name := attrs["name"].(types.String)
+		if !name.IsNull() && !name.IsUnknown() {
+			omitted[name.ValueString()] = attrs["type"].(types.String).IsNull()
+		}
+	}
+	elements := planPrefixes.Elements()
+	for i, element := range elements {
+		if element.IsNull() || element.IsUnknown() {
+			continue
+		}
+		attrs := element.(types.Object).Attributes()
+		name := attrs["name"].(types.String)
+		if name.IsNull() || name.IsUnknown() || !omitted[name.ValueString()] {
+			continue
+		}
+		oldType, found := existing[name.ValueString()]
+		if !found {
+			oldType = types.StringNull()
+		}
+		attrs["type"] = oldType
+		elements[i] = types.ObjectValueMust(element.(types.Object).AttributeTypes(ctx), attrs)
+	}
+	resp.Diagnostics.Append(resp.Plan.SetAttribute(ctx, prefixPath, types.SetValueMust(planPrefixes.ElementType(ctx), elements))...)
 }
 
 func (r *VpcResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -698,16 +991,18 @@ func (r *VpcResource) Read(ctx context.Context, req resource.ReadRequest, resp *
 }
 
 func (r *VpcResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
-	var data VpcResourceModel
+	var plan, state VpcResourceModel
 
-	// Read Terraform plan data into the model
-	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
-
+	// Read both the plan (desired) and the prior state so the field mask can
+	// name only the fields that actually changed.
+	resp.Diagnostics.Append(req.Plan.Get(ctx, &plan)...)
+	resp.Diagnostics.Append(req.State.Get(ctx, &state)...)
 	if resp.Diagnostics.HasError() {
 		return
 	}
 
-	updateReq, diags := data.ToUpdateRequest(ctx)
+	fieldMask := buildUpdateMask(&plan, &state)
+	updateReq, diags := plan.ToUpdateRequest(ctx, fieldMask)
 	resp.Diagnostics.Append(diags...)
 	if resp.Diagnostics.HasError() {
 		return
@@ -761,8 +1056,8 @@ func (r *VpcResource) Update(ctx context.Context, req resource.UpdateRequest, re
 		return
 	}
 
-	data.Set(vpc)
-	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
+	plan.Set(vpc)
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
 }
 
 func (r *VpcResource) Delete(ctx context.Context, req resource.DeleteRequest, resp *resource.DeleteResponse) {
@@ -851,6 +1146,48 @@ func hostPrefixToCtyValue(hp HostPrefixResourceModel) cty.Value {
 	return cty.ObjectVal(hpObj)
 }
 
+// stringSetToCtyValues converts a Terraform string set into a slice of cty
+// string values, panicking (with what describing the field) if the set cannot
+// be marshaled. A null set yields a nil slice.
+func stringSetToCtyValues(ctx context.Context, set types.Set, what string) []cty.Value {
+	if set.IsNull() {
+		return nil
+	}
+
+	var elems []types.String
+	if diags := set.ElementsAs(ctx, &elems, false); diags.HasError() {
+		panic(fmt.Sprintf("failed to marshal %s: %+v", what, diags))
+	}
+
+	vals := make([]cty.Value, len(elems))
+	for i, s := range elems {
+		vals[i] = cty.StringVal(s.ValueString())
+	}
+
+	return vals
+}
+
+// stringListToCtyValues converts a Terraform string list into a slice of cty
+// string values, preserving element order and panicking (with what describing
+// the field) if the list cannot be marshaled. A null list yields a nil slice.
+func stringListToCtyValues(ctx context.Context, list types.List, what string) []cty.Value {
+	if list.IsNull() {
+		return nil
+	}
+
+	var elems []types.String
+	if diags := list.ElementsAs(ctx, &elems, false); diags.HasError() {
+		panic(fmt.Sprintf("failed to marshal %s: %+v", what, diags))
+	}
+
+	vals := make([]cty.Value, len(elems))
+	for i, s := range elems {
+		vals[i] = cty.StringVal(s.ValueString())
+	}
+
+	return vals
+}
+
 // MustRenderVpcResource is a helper to render HCL for use in acceptance testing.
 // It should not be used by clients of this library.
 func MustRenderVpcResource(ctx context.Context, resourceName string, vpc *VpcResourceModel) string {
@@ -900,33 +1237,29 @@ func MustRenderVpcResource(ctx context.Context, resourceName string, vpc *VpcRes
 
 	vpcPrefixes := make([]cty.Value, len(vpc.VpcPrefixes))
 	for i, p := range vpc.VpcPrefixes {
-		vpcPrefixes[i] = cty.ObjectVal(map[string]cty.Value{
+		prefix := map[string]cty.Value{
 			"name":  cty.StringVal(p.Name.ValueString()),
 			"value": cty.StringVal(p.Value.ValueString()),
-		})
+		}
+		if !p.Type.IsNull() && !p.Type.IsUnknown() {
+			prefix["type"] = cty.StringVal(p.Type.ValueString())
+		}
+		vpcPrefixes[i] = cty.ObjectVal(prefix)
 	}
 
 	if len(vpcPrefixes) > 0 {
-		resourceBody.SetAttributeValue("vpc_prefixes", cty.ListVal(vpcPrefixes))
+		resourceBody.SetAttributeValue("vpc_prefixes", cty.TupleVal(vpcPrefixes))
 	}
 
 	if vpc.Dhcp != nil {
 		dhcp := map[string]cty.Value{}
 		if vpc.Dhcp.Dns != nil {
 			dns := map[string]cty.Value{}
-			if !vpc.Dhcp.Dns.Servers.IsNull() {
-				servers := []types.String{}
-				if diags := vpc.Dhcp.Dns.Servers.ElementsAs(ctx, &servers, false); diags.HasError() {
-					panic(fmt.Sprintf("failed to marshal DHCP servers: %+v", diags))
-				}
-				serverVals := make([]cty.Value, len(servers))
-				for i, s := range servers {
-					serverVals[i] = cty.StringVal(s.ValueString())
-				}
-
-				if len(serverVals) > 0 {
-					dns["servers"] = cty.SetVal(serverVals)
-				}
+			if servers := stringSetToCtyValues(ctx, vpc.Dhcp.Dns.Servers, "DHCP servers"); len(servers) > 0 {
+				dns["servers"] = cty.SetVal(servers)
+			}
+			if searchDomains := stringListToCtyValues(ctx, vpc.Dhcp.Dns.SearchDomains, "DHCP search domains"); len(searchDomains) > 0 {
+				dns["search_domains"] = cty.ListVal(searchDomains)
 			}
 			if len(dns) > 0 {
 				dhcp["dns"] = cty.ObjectVal(dns)

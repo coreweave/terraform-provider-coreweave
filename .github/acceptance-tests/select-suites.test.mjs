@@ -1,67 +1,109 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
-import { selectSuites } from './select-suites.mjs';
+import { readFileSync, statSync } from 'node:fs';
+import { resolveReleasePR } from './select-suites.mjs';
 
-const head = 'a'.repeat(40);
-const repository = 'public/fixture';
-const expectedSuites = ['caller_identity', 'cks', 'container_registry', 'inference', 'networking', 'object_storage'];
-const pr = (overrides = {}) => ({ state: 'open', head: { sha: head, ref: 'renovate/dependencies', repo: { full_name: repository } },
-  base: { ref: 'main', repo: { full_name: repository } }, ...overrides });
-const release = () => pr({ head: { ...pr().head, ref: 'release-please--branches--main' } });
-const select = metadata => selectSuites(metadata, head, repository);
+const sha = 'a'.repeat(40);
+const branch = 'release-please--branches--main';
+const repo = { owner: 'public', repo: 'fixture' };
+const repository = { full_name: 'public/fixture' };
+const expectedSuites = ['caller_identity', 'cks', 'container_registry', 'iam', 'inference', 'networking', 'object_storage'];
+const push = { eventName: 'push', ref: `refs/heads/${branch}`, sha, repo, payload: { after: sha, deleted: false } };
+const pr = {
+  number: 8,
+  state: 'open',
+  head: { ref: branch, sha, repo: repository },
+  base: { ref: 'main', repo: repository },
+};
 
-test('ordinary and Renovate PRs skip QA even when labels or titles request it', () => {
-  for (const ref of ['renovate/dependencies', 'fix/provider', 'docs/update']) {
-    assert.deepEqual(select(pr({ head: { ...pr().head, ref }, title: 'fix(cks): change provider',
-      labels: [{ name: 'acceptance-test:all' }] })), []);
+function lookup(list) {
+  const calls = [];
+  const waits = [];
+  const github = { rest: { pulls: { list: async query => {
+    calls.push(query);
+    return { data: list(calls.length) };
+  } } } };
+  return {
+    calls, waits,
+    run: (context = push) => resolveReleasePR(github, context, async ms => { waits.push(ms); }),
+  };
+}
+
+test('a release branch push resolves its open PR and all suites without a delay', async () => {
+  const api = lookup(() => [pr]);
+  const { number, suites } = await api.run();
+  assert.equal(number, pr.number);
+  assert.deepEqual([...suites].sort(), expectedSuites);
+  assert.deepEqual(api.waits, []);
+  assert.equal(api.calls.length, 1);
+  const { owner, repo: name, head, base, state } = api.calls[0];
+  assert.deepEqual({ owner, repo: name, head, base, state }, { ...repo, head: `public:${branch}`, base: 'main', state: 'open' });
+
+  const root = new URL('../../', import.meta.url);
+  const makefile = readFileSync(new URL('GNUmakefile', root), 'utf8');
+  const makefileSuites = makefile.match(/^SUITES\?=(.+)$/m)[1].trim().split(/\s+/).sort();
+  assert.deepEqual([...suites].sort(), makefileSuites);
+  for (const suite of suites) {
+    assert.ok(statSync(new URL(`coreweave/${suite}/`, root)).isDirectory());
   }
 });
 
-test('release PRs always select all suites independent of changed files, title or labels', () => {
-  assert.deepEqual(select(release()), expectedSuites);
-  assert.deepEqual(select({ ...release(), title: 'chore: release', labels: [] }), expectedSuites);
+test('an initially missing PR can appear on the final retry', async () => {
+  const api = lookup(attempt => attempt === 6 ? [pr] : []);
+  assert.equal((await api.run()).number, pr.number);
+  assert.deepEqual(api.waits, [1000, 2000, 4000, 8000, 16000]);
 });
 
-test('forks, other target branches and similarly named branches do not request release QA', () => {
-  assert.deepEqual(select({ ...release(), head: { ...release().head, repo: { full_name: 'fork/fixture' } } }), []);
-  assert.deepEqual(select({ ...release(), base: { ...release().base, ref: 'other' } }), []);
-  assert.deepEqual(select({ ...release(), base: { ...release().base, repo: { full_name: 'other/repo' } } }), []);
-  assert.deepEqual(select({ ...release(), head: { ...release().head, ref: 'release-please--branches--main-extra' } }), []);
+test('an existing PR can finish updating its head during preflight', async () => {
+  const previous = { ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } };
+  const api = lookup(attempt => attempt === 1 ? [previous] : [pr]);
+  assert.equal((await api.run()).number, pr.number);
+  assert.deepEqual(api.waits, [1000]);
 });
 
-test('closed, stale and incomplete metadata fail instead of silently skipping QA', () => {
-  for (const metadata of [pr({ state: 'closed' }), pr({ head: { ...pr().head, sha: 'b'.repeat(40) } }),
-    pr({ head: null }), pr({ base: null }), pr({ head: { sha: head } }), null]) {
-    assert.throws(() => select(metadata));
-  }
-  assert.throws(() => selectSuites(pr(), '', repository));
-  assert.throws(() => selectSuites(pr(), head, ''));
+test('the lookup stops before QA when no matching PR appears', async () => {
+  const api = lookup(() => []);
+  await assert.rejects(api.run(), /release PR/i);
+  assert.equal(api.calls.length, 6);
+  assert.deepEqual(api.waits, [1000, 2000, 4000, 8000, 16000]);
 });
 
-test('the CLI emits outputs only after successful selection', t => {
-  const dir = mkdtempSync(join(tmpdir(), 'acceptance-selection-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const metadata = join(dir, 'pr.json');
-  const output = join(dir, 'output');
-  const summary = join(dir, 'summary');
-  const run = () => spawnSync(process.execPath, [fileURLToPath(new URL('./select-suites.mjs', import.meta.url)), metadata, head, repository], {
-    env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_STEP_SUMMARY: summary }, encoding: 'utf8',
-  });
-  for (const value of [JSON.stringify(pr({ state: 'closed' })), '{invalid']) {
-    writeFileSync(output, ''); writeFileSync(summary, ''); writeFileSync(metadata, value);
-    assert.notEqual(run().status, 0);
-    assert.equal(readFileSync(output, 'utf8'), '');
-    assert.equal(readFileSync(summary, 'utf8'), '');
+test('only non-deletion pushes of the release branch can look up a PR', async () => {
+  for (const context of [
+    { ...push, eventName: 'pull_request' },
+    { ...push, ref: 'refs/heads/main' },
+    { ...push, ref: `refs/heads/${branch}-extra` },
+    { ...push, payload: { ...push.payload, deleted: true } },
+    { ...push, payload: { after: sha } },
+    { ...push, payload: { ...push.payload, after: 'b'.repeat(40) } },
+    { ...push, sha: 'bad', payload: { after: 'bad', deleted: false } },
+    { ...push, sha: '0'.repeat(40), payload: { after: '0'.repeat(40), deleted: false } },
+  ]) {
+    const api = lookup(() => [pr]);
+    await assert.rejects(api.run(context), /push/i);
+    assert.deepEqual(api.calls, []);
   }
-  for (const [metadataValue, suites] of [[pr(), []], [release(), expectedSuites]]) {
-    writeFileSync(output, ''); writeFileSync(summary, ''); writeFileSync(metadata, JSON.stringify(metadataValue));
-    assert.equal(run().status, 0);
-    assert.equal(readFileSync(output, 'utf8'), `suites=${JSON.stringify(suites)}\n`);
-    assert.match(readFileSync(summary, 'utf8'), new RegExp(head));
+});
+
+test('a closed, ambiguous, stale, forked or retargeted release PR cannot qualify', async () => {
+  for (const candidates of [
+    [pr, { ...pr, number: 9 }],
+    [{ ...pr, state: 'closed' }],
+    [{ ...pr, head: { ...pr.head, sha: 'b'.repeat(40) } }],
+    [{ ...pr, head: { ...pr.head, ref: `${branch}-extra` } }],
+    [{ ...pr, head: { ...pr.head, repo: { full_name: 'fork/fixture' } } }],
+    [{ ...pr, base: { ...pr.base, ref: 'other' } }],
+    [{ ...pr, base: { ...pr.base, repo: { full_name: 'other/repo' } } }],
+    [{ ...pr, number: 0 }], [{ ...pr, head: null }], [null],
+  ]) {
+    const api = lookup(() => candidates);
+    await assert.rejects(api.run(), /release PR/i);
   }
+});
+
+test('API failures propagate immediately', async () => {
+  const error = new Error('fixture request failed');
+  const api = lookup(() => { throw error; });
+  await assert.rejects(api.run(), actual => actual === error);
+  assert.deepEqual(api.waits, []);
 });

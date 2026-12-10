@@ -1,5 +1,6 @@
 # Terraform Provider testing workflow.
 name: Tests
+run-name: 'Tests for PR #${{ github.event.pull_request.number }}'
 
 on:
   pull_request:
@@ -18,7 +19,7 @@ jobs:
       snapshot: false
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: cw-static-pub-x64-4c
     needs: build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -26,7 +27,7 @@ jobs:
       - run: make lint
 
   generate:
-    runs-on: ubuntu-latest
+    runs-on: cw-static-pub-x64-4c
     needs: build
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -43,11 +44,10 @@ jobs:
       snapshot: true
       native: false
 
-  # Check module consistency and unit tests before QA acceptance
   test:
     name: Tests
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: cw-static-pub-x64-4c
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,12 +55,14 @@ jobs:
       - run: go mod download
       - name: Check go mod tidy
         run: go mod tidy -diff
+      - name: Compile non-blocking acceptance tests without running them
+        run: env -u TF_ACC go test -tags=nonblocking -run '^$' ./...
       - run: go test -v -cover ./...
         timeout-minutes: 10
 
   pr-title-format:
     name: Validate PR title
-    runs-on: ubuntu-latest
+    runs-on: cw-static-pub-x64-4c
     if: github.event_name == 'pull_request'
     permissions:
       contents: read
@@ -124,13 +126,8 @@ jobs:
             exit 1
           }
 
-  select-acceptance:
-    runs-on: ubuntu-latest
-    outputs:
-      suites: ${{ steps.selection.outputs.suites }}
-    permissions:
-      contents: read
-      pull-requests: read
+  workflow-tests:
+    runs-on: cw-static-pub-x64-4c
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -140,68 +137,18 @@ jobs:
         with:
           node-version: '24.21.0'
 
-      - name: Verify suite selection behavior
+      - name: Test acceptance and release workflows
         run: node --test .github/acceptance-tests/*.test.mjs .github/release/*.test.mjs
-
-      - name: Select release acceptance suites
-        id: selection
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          selection_dir=$(mktemp -d)
-          trap 'rm -rf "$selection_dir"' EXIT
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$selection_dir/pr.json"
-          node .github/acceptance-tests/select-suites.mjs "$selection_dir/pr.json" "$HEAD_SHA" "$GITHUB_REPOSITORY"
-
-  acceptance-tests:
-    permissions:
-      contents: read
-      pull-requests: read
-      packages: read
-    needs: [select-acceptance, build, lint, test]
-    if: needs.select-acceptance.outputs.suites != '[]'
-    strategy:
-      # A failed suite must not cancel independent suites or their cleanup.
-      fail-fast: false
-      matrix:
-        suite: ${{ fromJson(needs.select-acceptance.outputs.suites) }}
-    uses: ./.github/workflows/acceptance-test.yaml
-    with:
-      suite: ${{ matrix.suite }}
-    secrets: inherit
 
   validation:
     name: PR validation
-    needs: [build, lint, generate, snapshot-build, test, pr-title-format, select-acceptance, acceptance-tests]
+    needs: [build, lint, generate, snapshot-build, test, pr-title-format, workflow-tests]
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: cw-static-pub-x64-4c
     timeout-minutes: 5
     permissions: {}
     steps:
       - name: Verify job results
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
-        with:
-          jobs: ${{ toJSON(needs) }}
-          allowed-skips: ${{ needs.select-acceptance.outputs.suites == '[]' && 'acceptance-tests' || '' }}
-      - name: Summarize acceptance result
-        env:
-          SUITES: ${{ needs.select-acceptance.outputs.suites }}
-        run: |
-          if [ "$SUITES" = '[]' ]; then
-            echo 'Hosted checks passed. Acceptance: skipped for an ordinary PR.' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Hosted checks passed. All release acceptance suites passed.' >> "$GITHUB_STEP_SUMMARY"
-          fi
-
-  release-acceptance:
-    name: Release acceptance
-    needs: [select-acceptance, validation, acceptance-tests]
-    if: needs.select-acceptance.outputs.suites != '[]'
-    runs-on: ubuntu-latest
-    permissions: {}
-    steps:
-      - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
           jobs: ${{ toJSON(needs) }}

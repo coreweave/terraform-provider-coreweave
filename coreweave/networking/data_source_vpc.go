@@ -54,6 +54,7 @@ func (d *VpcDataSource) Schema(ctx context.Context, req datasource.SchemaRequest
 				Computed:            true,
 				NestedObject: schema.NestedAttributeObject{
 					Attributes: map[string]schema.Attribute{
+						"type": schema.StringAttribute{Computed: true, MarkdownDescription: "The intended use of the prefix; null when no type is assigned."},
 						"name": schema.StringAttribute{
 							Computed: true,
 						},
@@ -134,6 +135,11 @@ func (d *VpcDataSource) Schema(ctx context.Context, req datasource.SchemaRequest
 							"servers": schema.SetAttribute{
 								Optional:            true,
 								MarkdownDescription: "The DNS servers advertised to DHCP clients within the VPC.",
+								ElementType:         types.StringType,
+							},
+							"search_domains": schema.ListAttribute{
+								Computed:            true,
+								MarkdownDescription: "The DNS search domains advertised to DHCP clients within the VPC, in order of resolution precedence.",
 								ElementType:         types.StringType,
 							},
 						},

@@ -1,58 +1,71 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { existsSync, readFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 
-const workflow = readFileSync(new URL('../workflows/test.yml', import.meta.url), 'utf8');
-const sections = workflow.split(/^  (?=[a-z][a-z-]*:\n)/m);
-const job = id => {
-  const section = sections.find(part => part.startsWith(`${id}:\n`));
-  assert.ok(section, `${id} job exists`);
+const readWorkflow = name => readFileSync(new URL('../workflows/' + name, import.meta.url), 'utf8');
+const prWorkflow = readWorkflow('test.yml');
+const job = (workflow, id) => {
+  const section = workflow.split(/^  (?=[a-z][a-z-]*:\n)/m).find(part => part.startsWith(id + ':\n'));
+  assert.ok(section, id + ' job exists');
   return section;
 };
 
-test('QA depends on selection, compilation, lint and module/unit checks', () => {
-  const qa = job('acceptance-tests');
-  const dependencies = /^    needs: \[([^\]]+)\]$/m.exec(qa);
-  assert.ok(dependencies, 'QA must declare its prerequisites');
-  assert.deepEqual(dependencies[1].split(',').map(id => id.trim()).sort(), ['build', 'lint', 'select-acceptance', 'test']);
-  assert.match(qa, /^    if: needs\.select-acceptance\.outputs\.suites != '\[\]'$/m);
-  assert.doesNotMatch(qa, /always\(|continue-on-error:/);
-  assert.match(qa, /^    uses: \.\/\.github\/workflows\/acceptance-test\.yaml$/m);
+test('pull requests run validation without requesting QA or inheriting secrets', () => {
+  assert.match(prWorkflow, /^  pull_request:\n    types: \[opened, synchronize, reopened\]$/m);
+  assert.match(prWorkflow, /^run-name: 'Tests for PR #\$\{\{ github\.event\.pull_request\.number \}\}'$/m);
+  assert.doesNotMatch(prWorkflow, /paths-ignore:|environment:|secrets:|secrets\.|checks: write|acceptance-test\.yaml|approve-acceptance:/);
+  const validation = job(prWorkflow, 'validation');
+  assert.match(validation, /^    needs: \[build, lint, generate, snapshot-build, test, pr-title-format, workflow-tests\]$/m);
+  assert.match(validation, /always\(\)/);
+  assert.doesNotMatch(validation, /allowed-skips:|continue-on-error:/);
 });
 
-test('the gate jobs execute the required commands without ignoring failures', () => {
-  assert.match(job('build'), /^      native: true$/m);
-  const build = readFileSync(new URL('../workflows/build.yml', import.meta.url), 'utf8');
-  assert.match(build, /run: go build -v \.\/\.\.\./);
-  assert.match(job('lint'), /run: make lint/);
-  assert.match(job('test'), /run: go mod tidy -diff/);
-  assert.match(job('test'), /run: go test -v -cover \.\/\.\.\./);
-  for (const id of ['build', 'select-acceptance', 'lint', 'test']) {
-    assert.doesNotMatch(job(id), /continue-on-error:|always\(/);
-  }
+test('PR validation executes its build, lint, unit and workflow tests', () => {
+  assert.match(job(prWorkflow, 'build'), /^      native: true$/m);
+  assert.match(readWorkflow('build.yml'), /run: go build -v \.\/\.\.\./);
+  assert.match(job(prWorkflow, 'lint'), /run: make lint/);
+  const unit = job(prWorkflow, 'test');
+  assert.match(unit, /run: go mod tidy -diff/);
+  assert.match(unit, /^      - run: go test -v -cover \.\/\.\.\.$/m);
+  assert.match(unit, /^        run: env -u TF_ACC go test -tags=nonblocking -run '\^\$' \.\/\.\.\.$/m);
+  assert.match(job(prWorkflow, 'workflow-tests'), /node --test \.github\/acceptance-tests\/\*\.test\.mjs \.github\/release\/\*\.test\.mjs/);
+  assert.doesNotMatch(unit, /-skip|make test|-timeout=|-parallel=/);
 });
 
-test('one PR entry point covers documentation without a second acceptance trigger', () => {
-  assert.match(workflow, /^  pull_request:\n    types: \[opened, synchronize, reopened\]$/m);
-  assert.doesNotMatch(workflow, /paths-ignore:/);
-  assert.equal(existsSync(new URL('../workflows/acceptance-tests.yaml', import.meta.url)), false);
+test('only release branch pushes can select a PR and start the full QA matrix', () => {
+  const workflow = readWorkflow('release-acceptance.yml');
+  assert.match(workflow, /^on:\n  push:\n    branches: \[release-please--branches--main\]$/m);
+  assert.doesNotMatch(workflow, /pull_request:|pull_request_target:|workflow_dispatch:|secrets: inherit|acceptance-approval/);
+  const select = job(workflow, 'select-acceptance');
+  assert.match(select, /resolveReleasePR\(github, context\)/);
+  assert.match(select, /core\.setOutput\('pr-number', number\)/);
+  assert.match(select, /core\.setOutput\('suites', suites\)/);
+  assert.doesNotMatch(select, /environment:|secrets[.:]|: write/);
+  const matrix = job(workflow, 'acceptance-tests');
+  assert.match(matrix, /^    needs: select-acceptance$/m);
+  assert.match(matrix, /suite: \$\{\{ fromJSON\(needs\.select-acceptance\.outputs\.suites\) \}\}/);
+  assert.match(matrix, /pr-number: \$\{\{ fromJSON\(needs\.select-acceptance\.outputs\.pr-number\) \}\}/);
+  assert.match(matrix, /suite: \$\{\{ matrix\.suite \}\}/);
+  assert.match(matrix, /uses: \.\/\.github\/workflows\/acceptance-test\.yaml/);
+  assert.match(matrix, /fail-fast: false/);
+  assert.doesNotMatch(matrix, /continue-on-error:|always\(/);
 });
 
-test('release-only success requires the full QA matrix and normal validation without permitted skips', () => {
-  const marker = job('release-acceptance');
-  assert.match(marker, /^    name: Release acceptance$/m);
-  assert.match(marker, /^    needs: \[select-acceptance, validation, acceptance-tests\]$/m);
-  assert.match(marker, /^    if: needs\.select-acceptance\.outputs\.suites != '\[\]'$/m);
-  assert.match(marker, /uses: re-actors\/alls-green@/);
-  assert.doesNotMatch(marker, /allowed-skips:|continue-on-error:|always\(/);
+test('the release acceptance result requires successful selection and all blocking suites', () => {
+  const marker = job(readWorkflow('release-acceptance.yml'), 'release-acceptance');
+  assert.ok(marker.includes("    name: 'Release acceptance for PR #${{ needs.select-acceptance.outputs.pr-number }}'"));
+  assert.match(marker, /^    needs: \[select-acceptance, acceptance-tests\]$/m);
+  assert.match(marker, /always\(\)/);
+  assert.match(marker, /uses: re-actors\/alls-green@[a-f0-9]{40}/);
+  assert.match(marker, /jobs: \$\{\{ toJSON\(needs\) \}\}/);
+  assert.doesNotMatch(marker, /allowed-skips:|continue-on-error:|nonblocking/);
 });
 
-test('release-please uses native PR workflow approval for the workflow containing full acceptance', () => {
-  const writer = readFileSync(new URL('../workflows/release-please.yaml', import.meta.url), 'utf8');
-  assert.match(writer, /token: \$\{\{ github\.token \}\}/);
-  assert.match(writer, /permissions:\n      contents: write\n      pull-requests: write/);
-  assert.doesNotMatch(writer, /app-token|create-github-app-token|ORG_RENOVATE/);
-  assert.match(workflow, /^  pull_request:\n    types: \[opened, synchronize, reopened\]$/m);
-  assert.match(job('acceptance-tests'), /^    uses: \.\/\.github\/workflows\/acceptance-test\.yaml$/m);
-  assert.doesNotMatch(workflow, /approve-acceptance:|name: release-acceptance\n|environment:/);
+test('release-please opens release PRs with the cw-release-helper-public app token and a read-only GITHUB_TOKEN', () => {
+  const writer = readWorkflow('release-please.yaml');
+  assert.match(writer, /doppler-token: \$\{\{ secrets\.DOPPLER_RELEASE_HELPER_TOKEN \}\}/);
+  assert.match(writer, /uses: actions\/create-github-app-token@[0-9a-f]{40}/);
+  assert.match(writer, /token: \$\{\{ steps\.app-token\.outputs\.token \}\}/);
+  assert.match(writer, /permissions:\n      contents: read\b/);
+  assert.doesNotMatch(writer, /github\.token|^      (?:contents|pull-requests): write$|ORG_RENOVATE/m);
 });

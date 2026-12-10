@@ -1,26 +1,34 @@
-import { readFileSync, appendFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { setTimeout as sleep } from 'node:timers/promises';
 
-export const allSuites = ['caller_identity', 'cks', 'networking', 'object_storage', 'inference', 'container_registry'];
+const releaseBranch = 'release-please--branches--main';
+const suites = ['caller_identity', 'cks', 'container_registry', 'iam', 'inference', 'networking', 'object_storage'];
 
-export function selectSuites(pr, expectedHead, repository) {
-  if (!/^[a-f0-9]{40}$/.test(expectedHead) || pr?.state !== 'open' || pr?.head?.sha !== expectedHead) {
-    throw new Error('Acceptance selection requires an open PR at the requested head SHA.');
+export async function resolveReleasePR(github, context, wait = sleep) {
+  const { owner, repo } = context.repo;
+  const { sha, payload } = context;
+  if (context.eventName !== 'push' || context.ref !== `refs/heads/${releaseBranch}` ||
+      payload?.deleted !== false || payload.after !== sha || !/^[a-f0-9]{40}$/.test(sha) ||
+      sha === '0'.repeat(40) || !owner || !repo) {
+    throw new Error('Acceptance requires a push of a commit to the release branch.');
   }
-  if (typeof repository !== 'string' || !repository || typeof pr.head.ref !== 'string' ||
-      typeof pr.head.repo?.full_name !== 'string' || !pr.head.repo.full_name ||
-      typeof pr.base?.ref !== 'string' || typeof pr.base.repo?.full_name !== 'string' || !pr.base.repo.full_name) {
-    throw new Error('PR metadata is missing its source or target repository and branch.');
+
+  const repository = `${owner}/${repo}`;
+  // Release Please pushes the release commit before opening its PR.
+  for (const delay of [0, 1000, 2000, 4000, 8000, 16000]) {
+    if (delay) await wait(delay);
+    const { data: candidates } = await github.rest.pulls.list({
+      owner, repo, state: 'open', base: 'main', head: `${owner}:${releaseBranch}`, per_page: 2,
+    });
+    if (candidates.length === 0) continue;
+
+    const [pr] = candidates;
+    if (candidates.length !== 1 || !Number.isSafeInteger(pr?.number) || pr.number <= 0 ||
+        pr.state !== 'open' || pr.base?.ref !== 'main' || pr.base.repo?.full_name !== repository ||
+        pr.head?.ref !== releaseBranch || pr.head.repo?.full_name !== repository) {
+      throw new Error('Expected one open release PR from this repository into main.');
+    }
+    if (pr.head.sha === sha) return { number: pr.number, suites };
   }
 
-  // Release PRs validate all accumulated changes, including dependency updates.
-  return pr.head.ref === 'release-please--branches--main' && pr.base.ref === 'main' &&
-    pr.head.repo.full_name === repository && pr.base.repo.full_name === repository ? [...allSuites].sort() : [];
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [prPath, expectedHead, repository] = process.argv.slice(2);
-  const suites = selectSuites(JSON.parse(readFileSync(prPath, 'utf8')), expectedHead, repository);
-  appendFileSync(process.env.GITHUB_OUTPUT, `suites=${JSON.stringify(suites)}\n`);
-  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `Acceptance for head \`${expectedHead}\`: ${suites.length ? 'all suites (release PR)' : 'skipped (ordinary PR)'}\n`);
+  throw new Error(`No open release PR at pushed commit ${sha}.`);
 }

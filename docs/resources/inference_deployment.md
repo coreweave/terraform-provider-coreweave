@@ -80,6 +80,7 @@ resource "coreweave_inference_deployment" "example" {
 
 - `disabled` (Boolean) Whether the deployment is disabled.
 - `hot_load` (Attributes) Checkpoint hot-loading configuration. Immutable after creation; adding, changing or removing it replaces the deployment. (see [below for nested schema](#nestedatt--hot_load))
+- `pd` (Attributes) Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place. (see [below for nested schema](#nestedatt--pd))
 - `traffic` (Attributes) Traffic configuration. Omit to accept the API default (weight 0, which normalizes to 100% when no other deployment shares the model name). After apply, `weight` is populated from the API. (see [below for nested schema](#nestedatt--traffic))
 
 ### Read-Only
@@ -88,7 +89,7 @@ resource "coreweave_inference_deployment" "example" {
 - `created_at` (String) RFC3339 timestamp of when the deployment was created.
 - `id` (String) The unique identifier of the deployment.
 - `organization_id` (String) The organization ID that owns the deployment.
-- `status` (String) The current status of the deployment. See the [Inference API overview](https://docs.coreweave.com/products/inference/reference/api-overview) for status values. Creation and updates that disable the deployment return once resources are applied rather than once the deployment is serving, so the status may not be ready immediately. An update to a serving deployment instead blocks until the rollout reaches STATUS_READY. Poll the API for live readiness.
+- `status` (String) The current status of the deployment. See the [Inference API overview](https://docs.coreweave.com/products/inference/reference/api-overview) for status values. Creation and updates return once resources are applied rather than once the deployment is serving, so the status may not be ready immediately. Poll the API for live readiness.
 - `updated_at` (String) RFC3339 timestamp of when the deployment was last updated.
 
 <a id="nestedatt--autoscaling"></a>
@@ -103,7 +104,7 @@ Optional:
 
 - `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`.
 - `concurrency` (Number) Concurrency per instance target (≥1). Controls latency vs throughput tradeoffs.
-- `priority` (Number) Priority for cross-deployment scaling (0-1000). Higher values win when there is contention.
+- `priority` (Number) Priority for cross-deployment scaling, from 1 to 100. Omit or set to 0 to leave unset. Higher values win when there is contention.
 
 
 <a id="nestedatt--model"></a>
@@ -121,7 +122,7 @@ Required:
 
 Required:
 
-- `gpu_count` (Number) Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16.
+- `gpu_count` (Number) Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.
 - `instance_type` (String) The instance type to use.
 
 
@@ -135,7 +136,7 @@ Required:
 Optional:
 
 - `engine_config` (Map of String) Engine-specific configuration key/value pairs.
-- `engine_env` (Map of String) Engine-specific environment variables to inject into the model runtime container. Variable names must come from the selected engine's server-side allow list, exposed by `data.coreweave_inference_deployment_parameters.<name>.engine_env_options[<engine>].allowed_names`; unsupported names are rejected by the API.
+- `engine_env` (Map of String) Engine-specific environment variables to inject into the model runtime container. Variable names must come from the selected engine version's server-side allow list, exposed by `data.coreweave_inference_deployment_parameters.<name>.runtime_engine_options[<engine>].versions[<version>].env_options`; unsupported names are rejected by the API.
 - `version` (String) The version of the engine. If not set, defaults to the latest available version. Must follow semver format (e.g. `1.2.3`).
 
 
@@ -150,6 +151,37 @@ Required:
 Optional:
 
 - `path_prefix` (String) Path prefix holding snapshots. Defaults to an empty string (bucket root). The snapshot identity is appended to this prefix.
+
+
+<a id="nestedatt--pd"></a>
+### Nested Schema for `pd`
+
+Required:
+
+- `prefill_autoscaling` (Attributes) Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. The prefill pool uses the API default capacity classes and does not inherit `autoscaling.capacity_classes`. (see [below for nested schema](#nestedatt--pd--prefill_autoscaling))
+- `prefill_resources` (Attributes) GPU resource configuration for the prefill pool. (see [below for nested schema](#nestedatt--pd--prefill_resources))
+
+<a id="nestedatt--pd--prefill_autoscaling"></a>
+### Nested Schema for `pd.prefill_autoscaling`
+
+Required:
+
+- `max` (Number) Maximum number of prefill instances. Must be ≥1.
+- `min` (Number) Minimum number of prefill instances. Must be ≥1.
+
+Optional:
+
+- `concurrency` (Number) Concurrency per prefill instance target (≥1).
+
+
+<a id="nestedatt--pd--prefill_resources"></a>
+### Nested Schema for `pd.prefill_resources`
+
+Required:
+
+- `gpu_count` (Number) Number of GPUs per prefill instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.
+- `instance_type` (String) The instance type to use for prefill workers.
+
 
 
 <a id="nestedatt--traffic"></a>

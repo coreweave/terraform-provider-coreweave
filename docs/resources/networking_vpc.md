@@ -49,6 +49,8 @@ resource "coreweave_networking_vpc" "example" {
     },
   ]
 
+  # Existing untyped prefixes can remain untyped. Type changes require VPC API support.
+  # For a new VPC, these prefixes may use POD, SERVICE, and LOAD_BALANCER types.
   vpc_prefixes = [
     {
       name  = "pod cidr"
@@ -62,6 +64,11 @@ resource "coreweave_networking_vpc" "example" {
       name  = "internal lb cidr"
       value = "10.32.4.0/22"
     },
+    {
+      name  = "private-access"
+      value = "10.48.0.0/24"
+      type  = "PRIVATE_ACCESS"
+    },
   ]
 
   egress = {
@@ -74,7 +81,8 @@ resource "coreweave_networking_vpc" "example" {
 
   dhcp = {
     dns = {
-      servers = ["1.1.1.1", "8.8.8.8"]
+      servers        = ["1.1.1.1", "8.8.8.8"]
+      search_domains = ["example.com", "corp.internal"]
     }
   }
 }
@@ -113,6 +121,7 @@ Optional:
 
 Optional:
 
+- `search_domains` (List of String) The DNS search domains to be used by DHCP clients within the VPC, in order of resolution precedence. Each entry must be a unique, valid DNS name (RFC 1123) of at most 253 characters with no trailing dot, and at most 100 may be specified.
 - `servers` (Set of String) The DNS servers to be used by DHCP clients within the VPC.
 
 
@@ -166,6 +175,10 @@ Required:
 
 - `name` (String)
 - `value` (String)
+
+Optional:
+
+- `type` (String) The intended use of the prefix. Must be one of: `PRIVATE_ACCESS`, `POD`, `SERVICE`, `LOAD_BALANCER`. Omit this attribute instead of setting `UNSPECIFIED`. When omitted on creation, the prefix has no type; when omitted on update, its existing type is preserved, including an untyped value, so unrelated changes do not invalidate references filtered by type. Prefix type changes are submitted as in-place updates and validated by the VPC API. Unsupported changes return an error during apply; they do not automatically replace the VPC. To change an immutable type, remove the prefix and apply, then re-add it with the new type and apply again. First remove any dependencies that prevent deleting the prefix; this can disrupt workloads using it.
 
 ## Import
 

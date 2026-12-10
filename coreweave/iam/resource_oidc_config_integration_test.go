@@ -1,4 +1,4 @@
-package workloadfederation_test
+package iam_test
 
 import (
 	"context"

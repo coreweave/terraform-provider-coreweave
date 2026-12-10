@@ -4,6 +4,10 @@ name: Run Acceptance Test
 'on':
   workflow_call:
     inputs:
+      pr-number:
+        description: Open release PR for the pushed commit
+        required: true
+        type: number
       suite:
         description: 'Test suite to run (e.g., cks, networking, object-storage)'
         required: true
@@ -14,14 +18,16 @@ concurrency:
   queue: max
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   sweep:
-    runs-on: cw
+    runs-on: cw-static-pub-x64-4c
     permissions: &acceptance-permissions
       contents: read
       pull-requests: read
       packages: read
-    container: ghcr.io/coreweave/github-actions-images/github-base-runner:1.21.0
     environment: QA
     env:
       COREWEAVE_API_ENDPOINT: ${{ inputs.suite == 'object_storage' && secrets.COREWEAVE_OBJS_API_ENDPOINT || vars.COREWEAVE_API_ENDPOINT }}
@@ -34,22 +40,32 @@ jobs:
       - &current-pr
         name: Verify current PR revision
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          PR_NUMBER: ${{ inputs.pr-number }}
         with:
           script: |
-            const requested = context.payload.pull_request;
-            if (context.eventName !== 'pull_request' || !Number.isInteger(requested?.number) ||
-                requested.number <= 0 || !/^[a-f0-9]{40}$/.test(requested?.head?.sha)) {
-              throw new Error('Acceptance requires a pull request with a valid head SHA.');
+            const branch = 'release-please--branches--main';
+            const prNumber = Number(process.env.PR_NUMBER);
+            if (context.eventName !== 'push' || context.ref !== `refs/heads/${branch}` ||
+                context.payload.deleted !== false || context.payload.after !== context.sha ||
+                !/^[a-f0-9]{40}$/.test(context.sha) || !Number.isSafeInteger(prNumber) || prNumber < 1) {
+              throw new Error('Acceptance requires a release branch push and a valid PR number.');
             }
             const { data: current } = await github.rest.pulls.get({
               ...context.repo,
-              pull_number: requested.number,
+              pull_number: prNumber,
             });
-            if (current?.state !== 'open' || current?.head?.sha !== requested.head.sha) {
-              throw new Error('Acceptance stopped: the requested PR revision is closed or outdated.');
+            const repository = `${context.repo.owner}/${context.repo.repo}`;
+            if (current?.state !== 'open' || current.head?.sha !== context.sha ||
+                current.head.ref !== branch || current.head.repo?.full_name !== repository ||
+                current.base?.ref !== 'main' || current.base.repo?.full_name !== repository) {
+              throw new Error('Acceptance requires the open release PR at the pushed revision.');
             }
-            core.info(`Verified current PR head ${requested.head.sha}.`);
+            core.info(`Verified current PR head ${context.sha}.`);
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - *current-pr
 
@@ -57,9 +73,8 @@ jobs:
         run: make testacc-sweep SUITES='${{ inputs.suite }}'
 
   test:
-    runs-on: cw
+    runs-on: cw-static-pub-x64-4c
     permissions: *acceptance-permissions
-    container: ghcr.io/coreweave/github-actions-images/github-base-runner:1.21.0
     environment: QA
     needs: [sweep]
     env:
@@ -74,6 +89,9 @@ jobs:
     steps:
       - *current-pr
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: ./.github/actions/setup
       - run: go mod download
       - *current-pr
@@ -81,3 +99,72 @@ jobs:
       - name: Validate ${{ inputs.suite }} acceptance tests
         run: |
           make testacc SUITES='${{ inputs.suite }}' ${{ inputs.suite == 'cks' && 'TEST_ACC_PARALLEL=3 TEST_ACC_TIMEOUT=60m' || '' }}
+
+  nonblocking:
+    name: Non-blocking acceptance runner (${{ inputs.suite }})
+    continue-on-error: true
+    runs-on: cw-static-pub-x64-4c
+    permissions:
+      contents: read
+      pull-requests: read
+      packages: read
+      checks: write
+    environment: QA
+    needs: [sweep]
+    env:
+      COREWEAVE_API_ENDPOINT: ${{ inputs.suite == 'object_storage' && secrets.COREWEAVE_OBJS_API_ENDPOINT || vars.COREWEAVE_API_ENDPOINT }}
+      COREWEAVE_API_TOKEN: ${{ inputs.suite == 'object_storage' && secrets.COREWEAVE_OBJS_API_TOKEN || secrets.COREWEAVE_API_TOKEN }}
+      TEST_ACC_SWEEP_ZONE: ${{ inputs.suite == 'object_storage' && 'US-EAST-04A' || inputs.suite == 'inference' && 'RNO2A' || 'US-LAB-01A' }}
+      COREWEAVE_CONTAINER_REGISTRY_TEST_ZONE: ${{ inputs.suite == 'container_registry' && 'US-LAB-01A' || '' }}
+      COREWEAVE_CONTAINER_REGISTRY_TEST_PREFIX: ${{ inputs.suite == 'container_registry' && (vars.COREWEAVE_CONTAINER_REGISTRY_TEST_PREFIX || 'q-tfacc-cr-') || '' }}
+      INFR_ZONE: 'RNO2A'
+      INFR_INSTANCE_ID: 'gd-1xgh200'
+      TF_IN_AUTOMATION: '1'
+    steps:
+      - *current-pr
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24.21.0'
+      - run: go mod download
+      - *current-pr
+
+      - name: Run non-blocking acceptance for ${{ inputs.suite }}
+        id: nonblocking
+        run: |
+          make testacc-nonblocking SUITES='${{ inputs.suite }}' ${{ inputs.suite == 'cks' && 'TEST_ACC_PARALLEL=1 TEST_ACC_TIMEOUT=60m' || '' }}
+
+      - name: Summarize non-blocking acceptance
+        if: ${{ always() }}
+        env:
+          SUITE: ${{ inputs.suite }}
+        run: node .github/acceptance-tests/nonblocking.mjs ".test-results/nonblocking-acceptance/$SUITE.json"
+
+      - name: Publish non-blocking acceptance check
+        if: ${{ always() }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          SUITE: ${{ inputs.suite }}
+          TEST_OUTCOME: ${{ steps.nonblocking.outcome }}
+          JOB_STATUS: ${{ job.status }}
+        with:
+          script: |
+            const outcome = process.env.TEST_OUTCOME;
+            const conclusion = outcome === 'cancelled' || process.env.JOB_STATUS === 'cancelled' ? 'cancelled' :
+              outcome === 'success' && process.env.JOB_STATUS === 'success' ? 'success' : 'failure';
+            await github.rest.checks.create({
+              ...context.repo,
+              name: `Non-blocking acceptance (${process.env.SUITE})`,
+              head_sha: context.sha,
+              status: 'completed',
+              conclusion,
+              details_url: `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`,
+              output: {
+                title: `Non-blocking acceptance: ${conclusion}`,
+                summary: `Test command outcome: ${outcome || 'not run'}. See the job summary for test results. This check is informational and must not be required for merging.`,
+              },
+            });

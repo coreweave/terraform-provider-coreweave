@@ -50,9 +50,10 @@ const (
 )
 
 var (
-	_ resource.Resource                = &InferenceDeploymentResource{}
-	_ resource.ResourceWithImportState = &InferenceDeploymentResource{}
-	_ resource.ResourceWithModifyPlan  = &InferenceDeploymentResource{}
+	_ resource.Resource                   = &InferenceDeploymentResource{}
+	_ resource.ResourceWithImportState    = &InferenceDeploymentResource{}
+	_ resource.ResourceWithModifyPlan     = &InferenceDeploymentResource{}
+	_ resource.ResourceWithValidateConfig = &InferenceDeploymentResource{}
 
 	hostnamePattern = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?$`)
 	semverPattern   = regexp.MustCompile(
@@ -81,11 +82,8 @@ var (
 const (
 	conditionTypeResourcesApplied = "ResourcesApplied"
 
-	// Create waits on this synthetic state (derived from the ResourcesApplied
-	// condition) so an apply returns once resources are applied rather than blocking
-	// on a model pull. A serving Update instead holds for the STATUS_UPDATING rollout
-	// to return to STATUS_READY; an Update that disables the deployment completes here
-	// too, since a torn-down deployment never reaches STATUS_READY (see updateStateChangeConf).
+	// Create and Update wait on this synthetic state so applies return once resources
+	// are applied rather than blocking on model pulls or rollout readiness.
 	resourcesAppliedState = "RESOURCES_APPLIED"
 
 	// deletedState is a synthetic target returned when the API reports NotFound, since
@@ -93,14 +91,6 @@ const (
 	// TODO: follow up with the managed inference team to add STATUS_DELETED to the proto
 	// so deletion can be polled deterministically via status rather than CodeNotFound.
 	deletedState = "NOT_FOUND"
-
-	// rolloutStartGracePeriod delays Update's first status poll so a template or engine
-	// change has time to surface STATUS_UPDATING before we sample it. The worker picks up
-	// a spec change on its broker delta poll (5s) and then flips to STATUS_UPDATING;
-	// without this grace Update could complete on the pre-rollout STATUS_READY still
-	// reported against the prior revision. A scale-only change never leaves READY
-	// (template_only semantics) and completes right after this delay.
-	rolloutStartGracePeriod = 30 * time.Second
 )
 
 // resourcesApplied reports whether the deployment's ResourcesApplied condition
@@ -134,29 +124,6 @@ func (r *InferenceDeploymentResource) resourcesAppliedRefresh(ctx context.Contex
 		}
 		if resourcesApplied(d) {
 			return d, resourcesAppliedState, nil
-		}
-		return d, status.String(), nil
-	}
-}
-
-// rolloutRefresh polls a deployment for a StateChangeConf that completes on
-// STATUS_READY. Update uses it to hold through a STATUS_UPDATING rollout until the
-// new revision serves: per the API contract STATUS_UPDATING outranks READY while a
-// new revision rolls out and clears once it serves. A terminal ERROR/FAILED status
-// returns errDeploymentFailed.
-func (r *InferenceDeploymentResource) rolloutRefresh(ctx context.Context, deploymentID string) retry.StateRefreshFunc {
-	return func() (interface{}, string, error) {
-		getResp, err := r.client.GetDeployment(ctx, &inferencev1.GetDeploymentRequest{
-			Id: deploymentID,
-		})
-		if err != nil {
-			tflog.Error(ctx, "failed to poll deployment", map[string]interface{}{"error": err.Error()})
-			return nil, inferencev1.Status_STATUS_UNSPECIFIED.String(), err
-		}
-		d := getResp.Deployment
-		status := d.GetStatus().GetStatus()
-		if status == inferencev1.Status_STATUS_ERROR || status == inferencev1.Status_STATUS_FAILED {
-			return d, status.String(), errDeploymentFailed
 		}
 		return d, status.String(), nil
 	}
@@ -252,6 +219,17 @@ type DeploymentHotLoadModel struct {
 	TransitionMode types.String `tfsdk:"transition_mode"`
 }
 
+type PDPoolAutoscalingModel struct {
+	Min         types.Int64 `tfsdk:"min"`
+	Max         types.Int64 `tfsdk:"max"`
+	Concurrency types.Int64 `tfsdk:"concurrency"`
+}
+
+type DeploymentPDModel struct {
+	PrefillResources   *ResourcesModel         `tfsdk:"prefill_resources"`
+	PrefillAutoscaling *PDPoolAutoscalingModel `tfsdk:"prefill_autoscaling"`
+}
+
 type ConditionModel struct {
 	Type           types.String `tfsdk:"type"`
 	Status         types.String `tfsdk:"status"`
@@ -279,6 +257,7 @@ type InferenceDeploymentResourceModel struct {
 	Autoscaling *AutoscalingModel       `tfsdk:"autoscaling"`
 	Traffic     *TrafficModel           `tfsdk:"traffic"`
 	HotLoad     *DeploymentHotLoadModel `tfsdk:"hot_load"`
+	PD          *DeploymentPDModel      `tfsdk:"pd"`
 }
 
 func (r *InferenceDeploymentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -301,7 +280,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 			},
 			"status": schema.StringAttribute{
 				Computed:            true,
-				MarkdownDescription: "The current status of the deployment. See the [Inference API overview](https://docs.coreweave.com/products/inference/reference/api-overview) for status values. Creation and updates that disable the deployment return once resources are applied rather than once the deployment is serving, so the status may not be ready immediately. An update to a serving deployment instead blocks until the rollout reaches STATUS_READY. Poll the API for live readiness.",
+				MarkdownDescription: "The current status of the deployment. See the [Inference API overview](https://docs.coreweave.com/products/inference/reference/api-overview) for status values. Creation and updates return once resources are applied rather than once the deployment is serving, so the status may not be ready immediately. Poll the API for live readiness.",
 				PlanModifiers:       []planmodifier.String{stringplanmodifier.UseStateForUnknown()},
 			},
 			"created_at": schema.StringAttribute{
@@ -405,7 +384,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					"engine_env": schema.MapAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
-						MarkdownDescription: "Engine-specific environment variables to inject into the model runtime container. Variable names must come from the selected engine's server-side allow list, exposed by `data.coreweave_inference_deployment_parameters.<name>.engine_env_options[<engine>].allowed_names`; unsupported names are rejected by the API.",
+						MarkdownDescription: "Engine-specific environment variables to inject into the model runtime container. Variable names must come from the selected engine version's server-side allow list, exposed by `data.coreweave_inference_deployment_parameters.<name>.runtime_engine_options[<engine>].versions[<version>].env_options`; unsupported names are rejected by the API.",
 					},
 				},
 			},
@@ -419,9 +398,9 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					},
 					"gpu_count": schema.Int64Attribute{
 						Required:            true,
-						MarkdownDescription: "Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16.",
+						MarkdownDescription: "Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.",
 						Validators: []validator.Int64{
-							int64validator.OneOf(1, 2, 4, 8, 16),
+							int64validator.OneOf(1, 2, 4, 8, 16, 32, 64),
 						},
 					},
 				},
@@ -470,9 +449,9 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					},
 					"priority": schema.Int64Attribute{
 						Optional:            true,
-						MarkdownDescription: "Priority for cross-deployment scaling (0-1000). Higher values win when there is contention.",
+						MarkdownDescription: "Priority for cross-deployment scaling, from 1 to 100. Omit or set to 0 to leave unset. Higher values win when there is contention.",
 						Validators: []validator.Int64{
-							int64validator.Between(0, 1000),
+							int64validator.Between(0, 100),
 						},
 					},
 					"capacity_classes": schema.ListAttribute{
@@ -488,6 +467,59 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 						MarkdownDescription: "Concurrency per instance target (≥1). Controls latency vs throughput tradeoffs.",
 						Validators: []validator.Int64{
 							int64validator.AtLeast(1),
+						},
+					},
+				},
+			},
+			"pd": schema.SingleNestedAttribute{
+				Optional:            true,
+				MarkdownDescription: "Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place.",
+				Attributes: map[string]schema.Attribute{
+					"prefill_resources": schema.SingleNestedAttribute{
+						Required:            true,
+						MarkdownDescription: "GPU resource configuration for the prefill pool.",
+						Attributes: map[string]schema.Attribute{
+							"instance_type": schema.StringAttribute{
+								Required:            true,
+								MarkdownDescription: "The instance type to use for prefill workers.",
+								Validators: []validator.String{
+									stringvalidator.LengthAtLeast(1),
+								},
+							},
+							"gpu_count": schema.Int64Attribute{
+								Required:            true,
+								MarkdownDescription: "Number of GPUs per prefill instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.",
+								Validators: []validator.Int64{
+									int64validator.OneOf(1, 2, 4, 8, 16, 32, 64),
+								},
+							},
+						},
+					},
+					"prefill_autoscaling": schema.SingleNestedAttribute{
+						Required:            true,
+						MarkdownDescription: "Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. The prefill pool uses the API default capacity classes and does not inherit `autoscaling.capacity_classes`.",
+						Attributes: map[string]schema.Attribute{
+							"min": schema.Int64Attribute{
+								Required:            true,
+								MarkdownDescription: "Minimum number of prefill instances. Must be ≥1.",
+								Validators: []validator.Int64{
+									int64validator.AtLeast(1),
+								},
+							},
+							"max": schema.Int64Attribute{
+								Required:            true,
+								MarkdownDescription: "Maximum number of prefill instances. Must be ≥1.",
+								Validators: []validator.Int64{
+									int64validator.AtLeast(1),
+								},
+							},
+							"concurrency": schema.Int64Attribute{
+								Optional:            true,
+								MarkdownDescription: "Concurrency per prefill instance target (≥1).",
+								Validators: []validator.Int64{
+									int64validator.AtLeast(1),
+								},
+							},
 						},
 					},
 				},
@@ -539,7 +571,7 @@ func (r *InferenceDeploymentResource) Configure(_ context.Context, req resource.
 // ModifyPlan validates runtime.engine against the engines the API server
 // currently advertises, instead of a hardcoded list that can drift from the
 // platform's runtime-engines source of truth. The available engines are the
-// keys of RuntimeParameters.RuntimeVersions returned by GetDeploymentParameters
+// keys of RuntimeParameters.RuntimeEngineOptions returned by GetDeploymentParameters
 // — the same data the coreweave_inference_deployment_parameters data source
 // exposes. Adding an engine server-side thus makes it usable here with no
 // provider release.
@@ -569,7 +601,7 @@ func (r *InferenceDeploymentResource) ModifyPlan(ctx context.Context, req resour
 }
 
 // validateEngineAvailable checks engine against the engines the API server
-// advertises (the keys of DeploymentRuntimeParameters.RuntimeVersions). It
+// advertises (the keys of DeploymentRuntimeParameters.RuntimeEngineOptions). It
 // returns no diagnostics when the engine is advertised, or when the server
 // advertises no engines at all — an unexpected empty response bypasses the
 // check and lets the server be the authority on apply. An unadvertised engine
@@ -585,13 +617,13 @@ func (r *InferenceDeploymentResource) validateEngineAvailable(ctx context.Contex
 		return diags
 	}
 
-	runtimeVersions := paramsResp.GetRuntimeParameters().GetRuntimeVersions()
-	if len(runtimeVersions) == 0 {
+	engineOptions := paramsResp.GetRuntimeParameters().GetRuntimeEngineOptions()
+	if len(engineOptions) == 0 {
 		return diags
 	}
 
-	engines := make([]string, 0, len(runtimeVersions))
-	for e := range runtimeVersions {
+	engines := make([]string, 0, len(engineOptions))
+	for e := range engineOptions {
 		if e == engine {
 			return diags
 		}
@@ -605,6 +637,19 @@ func (r *InferenceDeploymentResource) validateEngineAvailable(ctx context.Contex
 		fmt.Sprintf("engine %q is not available; must be one of: %s", engine, strings.Join(engines, ", ")),
 	)
 	return diags
+}
+
+func (r *InferenceDeploymentResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var engine types.String
+	var pd types.Object
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("runtime").AtName("engine"), &engine)...)
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("pd"), &pd)...)
+	if resp.Diagnostics.HasError() || engine.IsUnknown() || engine.IsNull() || pd.IsNull() || pd.IsUnknown() {
+		return
+	}
+	if engine.ValueString() != "dynamo-vllm" {
+		resp.Diagnostics.AddAttributeError(path.Root("pd"), "Unsupported engine for pd", fmt.Sprintf("pd requires runtime.engine = \"dynamo-vllm\", got %q.", engine.ValueString()))
+	}
 }
 
 func (r *InferenceDeploymentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -695,31 +740,23 @@ func (r *InferenceDeploymentResource) Read(ctx context.Context, req resource.Rea
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
-// updateStateChangeConf builds Update's waiter. The completion signal depends on the desired
-// end-state: a serving deployment holds through the STATUS_UPDATING rollout and completes only
-// once the new revision serves at STATUS_READY, so an apply reflects the rolled-out version. A
-// disabled deployment is torn down and never reaches STATUS_READY (status settles at CREATING),
-// so it completes on ResourcesApplied like Create rather than waiting for a READY that never comes.
+// updateStateChangeConf waits for resources to be applied, just like Create.
+// Serving readiness is asynchronous and must not hold the Terraform state lock.
 func (r *InferenceDeploymentResource) updateStateChangeConf(
-	ctx context.Context, deploymentID string, disabled bool,
+	ctx context.Context, deploymentID string,
 ) retry.StateChangeConf {
-	conf := retry.StateChangeConf{
+	return retry.StateChangeConf{
 		Pending: []string{
 			inferencev1.Status_STATUS_UPDATING.String(),
 			inferencev1.Status_STATUS_CREATING.String(),
 			inferencev1.Status_STATUS_UNSPECIFIED.String(),
+			inferencev1.Status_STATUS_READY.String(),
 		},
-		Target:     []string{inferencev1.Status_STATUS_READY.String()},
-		Refresh:    r.rolloutRefresh(ctx, deploymentID),
-		Delay:      rolloutStartGracePeriod,
-		Timeout:    45 * time.Minute,
+		Target:     []string{resourcesAppliedState},
+		Refresh:    r.resourcesAppliedRefresh(ctx, deploymentID),
+		Timeout:    20 * time.Minute,
 		MinTimeout: 5 * time.Second,
 	}
-	if disabled {
-		conf.Target = []string{resourcesAppliedState}
-		conf.Refresh = r.resourcesAppliedRefresh(ctx, deploymentID)
-	}
-	return conf
 }
 
 func (r *InferenceDeploymentResource) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
@@ -754,7 +791,7 @@ func (r *InferenceDeploymentResource) Update(ctx context.Context, req resource.U
 
 	deploymentID := updateResp.Deployment.GetSpec().GetId()
 
-	conf := r.updateStateChangeConf(ctx, deploymentID, data.Disabled.ValueBool())
+	conf := r.updateStateChangeConf(ctx, deploymentID)
 
 	raw, err := conf.WaitForStateContext(ctx)
 	if err != nil && !errors.Is(err, errDeploymentFailed) {
@@ -849,6 +886,7 @@ type deploymentFields struct {
 	Autoscaling *inferencev1.DeploymentAutoscaling
 	Traffic     *inferencev1.DeploymentTraffic
 	HotLoad     *inferencev1.DeploymentHotLoad
+	PD          *inferencev1.DeploymentPD
 }
 
 // buildDeploymentFields extracts the fields common to both create and update requests
@@ -942,7 +980,28 @@ func buildDeploymentFields(ctx context.Context, m *InferenceDeploymentResourceMo
 		}
 		f.Autoscaling.CapacityClasses = protoClasses
 	}
+	f.PD = pdToProto(m.PD)
 	return f, diagnostics
+}
+
+func pdToProto(m *DeploymentPDModel) *inferencev1.DeploymentPD {
+	if m == nil {
+		return nil
+	}
+	pool := m.PrefillAutoscaling
+	return &inferencev1.DeploymentPD{
+		PrefillResources: &inferencev1.DeploymentResources{
+			InstanceType: m.PrefillResources.InstanceType.ValueString(),
+			GpuCount:     uint32(m.PrefillResources.GpuCount.ValueInt64()), //nolint:gosec
+		},
+		// Like the decode pool, these values have only a lower bound, so values above
+		// math.MaxUint32 wrap. An upper bound for both pools is a planned follow-up.
+		PrefillAutoscaling: &inferencev1.DeploymentPDPoolAutoscaling{
+			Min:         uint32(pool.Min.ValueInt64()),         //nolint:gosec
+			Max:         uint32(pool.Max.ValueInt64()),         //nolint:gosec
+			Concurrency: uint32(pool.Concurrency.ValueInt64()), //nolint:gosec
+		},
+	}
 }
 
 func toCreateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (*inferencev1.CreateDeploymentRequest, diag.Diagnostics) {
@@ -960,6 +1019,7 @@ func toCreateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (
 		Autoscaling: f.Autoscaling,
 		Traffic:     f.Traffic,
 		HotLoad:     f.HotLoad,
+		Pd:          f.PD,
 	}, diags
 }
 
@@ -979,6 +1039,7 @@ func toUpdateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (
 		Autoscaling: f.Autoscaling,
 		Traffic:     f.Traffic,
 		HotLoad:     f.HotLoad,
+		Pd:          f.PD,
 	}, diags
 }
 
@@ -1026,6 +1087,28 @@ func stringMapFromProtoPreservingNull(current types.Map, values map[string]strin
 	result, diags := types.MapValue(types.StringType, mapVals)
 	diagnostics.Append(diags...)
 	return result, diagnostics
+}
+
+func pdFromProto(pd *inferencev1.DeploymentPD) *DeploymentPDModel {
+	if pd == nil {
+		return nil
+	}
+	as := pd.GetPrefillAutoscaling()
+	concurrency := types.Int64Null()
+	if as.GetConcurrency() != 0 {
+		concurrency = types.Int64Value(int64(as.GetConcurrency()))
+	}
+	return &DeploymentPDModel{
+		PrefillResources: &ResourcesModel{
+			InstanceType: types.StringValue(pd.GetPrefillResources().GetInstanceType()),
+			GpuCount:     types.Int64Value(int64(pd.GetPrefillResources().GetGpuCount())),
+		},
+		PrefillAutoscaling: &PDPoolAutoscalingModel{
+			Min:         types.Int64Value(int64(as.GetMin())),
+			Max:         types.Int64Value(int64(as.GetMax())),
+			Concurrency: concurrency,
+		},
+	}
 }
 
 func setRuntimeFromDeployment(m *RuntimeModel, rt *inferencev1.DeploymentRuntime) (diagnostics diag.Diagnostics) {
@@ -1146,6 +1229,8 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 			m.Autoscaling.CapacityClasses = ccList
 		}
 	}
+
+	m.PD = pdFromProto(spec.GetPd())
 
 	// traffic block is optional; weight is computed from the API when omitted in config.
 	weight := int64(0)
