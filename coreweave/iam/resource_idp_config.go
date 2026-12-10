@@ -403,6 +403,31 @@ func (r *IDPConfigResource) get(ctx context.Context, name string) (*directoryv1a
 	return r.client.Directory.GetIdpConfig(ctx, &directoryv1alpha.GetIdpConfigRequest{Name: name})
 }
 
+// getManaged reads a configuration in state. While the read reports it absent,
+// it retries within the read-back policy, because GetIdpConfig reads from a
+// replica that can trail the first write of a configuration. It returns
+// NotFound only when the configuration still reads as absent once the policy
+// runs out, never when ctx ends first.
+func (r *IDPConfigResource) getManaged(ctx context.Context, name string) (*directoryv1alpha.IdpConfig, error) {
+	var absent error
+	config, err := readBackCreated(ctx, r.readBackPolicy, "IdP configuration", func(readCtx context.Context) (*directoryv1alpha.IdpConfig, error) {
+		config, err := r.get(readCtx, name)
+		switch {
+		case coreweave.IsNotFoundError(err):
+			absent = err
+		case err != nil && absent != nil && readCtx.Err() != nil:
+			// The policy ran out during a read that followed reads reporting
+			// the configuration absent.
+			return nil, absent
+		}
+		return config, err
+	})
+	if err != nil && ctx.Err() != nil {
+		return nil, fmt.Errorf("reading IdP configuration %q: %w", name, ctx.Err())
+	}
+	return config, err
+}
+
 // apply returns an error describing an invalid result only after
 // ApplyIdpConfig itself succeeded; callers can tell the two cases apart with
 // the applied flag. With such an error it also returns the configuration read
@@ -697,13 +722,20 @@ func (r *IDPConfigResource) Read(ctx context.Context, req resource.ReadRequest, 
 		return
 	}
 	name := data.Name.ValueString()
-	config, err := r.get(ctx, name)
+	// Only state from ImportState lacks active, and for an import Terraform
+	// itself reports that the configuration does not exist.
+	imported := data.Active.IsNull()
+	var config *directoryv1alpha.IdpConfig
+	var err error
+	if imported {
+		config, err = r.get(ctx, name)
+	} else {
+		config, err = r.getManaged(ctx, name)
+	}
 	if err != nil {
 		if coreweave.IsNotFoundError(err) {
 			resp.State.RemoveResource(ctx)
-			// Only state from ImportState lacks active, and for an import
-			// Terraform itself reports that the configuration does not exist.
-			if !data.Active.IsNull() {
+			if !imported {
 				resp.Diagnostics.AddWarning(
 					"IdP Configuration Not Found",
 					fmt.Sprintf("The Directory API reported no IdP configuration %q for organization %q, so Terraform removed it from state. The API has no way to delete an IdP configuration, so the read may trail a recent change, and the configuration may still exist and be active. If it does, import it again with `terraform import <resource-address> %s` (or an `import` block with that ID).", name, data.OrganizationID.ValueString(), name),
@@ -776,7 +808,7 @@ func (r *IDPConfigResource) Delete(ctx context.Context, req resource.DeleteReque
 	}
 	name := data.Name.ValueString()
 	defer lockIDPConfig(name)()
-	remote, err := r.get(ctx, name)
+	remote, err := r.getManaged(ctx, name)
 	if err != nil {
 		if coreweave.IsNotFoundError(err) {
 			resp.Diagnostics.AddWarning(

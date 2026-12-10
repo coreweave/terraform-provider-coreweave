@@ -751,10 +751,6 @@ func TestIDPConfigResourceDestroyConfirmsDeactivationOnlyWithFullRead(t *testing
 
 		tfresource.UnitTest(t, tfresource.TestCase{
 			ProtoV6ProviderFactories: idpConfigProviderFactories(5 * time.Second),
-			CheckDestroy: tfresource.ComposeAggregateTestCheckFunc(
-				service.checkDeactivated,
-				service.checkApplyCount(2),
-			),
 			Steps: []tfresource.TestStep{
 				{Config: config},
 				{
@@ -774,6 +770,10 @@ func TestIDPConfigResourceDestroyConfirmsDeactivationOnlyWithFullRead(t *testing
 					},
 					Config:  config,
 					Destroy: true,
+					Check: tfresource.ComposeAggregateTestCheckFunc(
+						service.checkDeactivated,
+						service.checkApplyCount(2),
+					),
 				},
 			},
 		})
@@ -825,7 +825,7 @@ func TestIDPConfigResourceNotFoundRemovesState(t *testing.T) {
 	config := idpConfigMetadata(server.URL)
 
 	tfresource.UnitTest(t, tfresource.TestCase{
-		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: idpConfigProviderFactories(200 * time.Millisecond),
 		CheckDestroy:             service.checkDeactivated,
 		Steps: []tfresource.TestStep{
 			{Config: config},
@@ -843,30 +843,85 @@ func TestIDPConfigResourceDestroySucceedsWhenReadReportsConfigAbsent(t *testing.
 	service, server := startIDPConfigTestServer(t)
 	config := idpConfigMetadata(server.URL)
 
+	// CheckDestroy does not run once a destroy step empties state, so the
+	// destroy step checks the remote itself.
 	tfresource.UnitTest(t, tfresource.TestCase{
-		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-		CheckDestroy: func(*terraform.State) error {
-			if remote := service.snapshot(); !remote.GetActive() {
-				return fmt.Errorf("expected the destroy not to deactivate the configuration, got %v", remote)
-			}
-			return service.checkApplyCount(1)(nil)
-		},
+		ProtoV6ProviderFactories: idpConfigProviderFactories(200 * time.Millisecond),
 		Steps: []tfresource.TestStep{
 			{Config: config},
 			{
 				PreConfig: func() {
 					service.update(func(s *idpConfigTestServer) {
 						// The refresh sees the configuration and the destroy's
-						// own read does not.
+						// own reads do not until the read-back times out.
 						s.getHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
 							s.getHook = nil
-							s.notFoundGets = 1
+							s.notFoundGets = 1 << 20
 							return nil, false
 						}
 					})
 				},
 				Config:  config,
 				Destroy: true,
+				Check: func(*terraform.State) error {
+					if remote := service.snapshot(); !remote.GetActive() {
+						return fmt.Errorf("expected the destroy not to deactivate the configuration, got %v", remote)
+					}
+					return service.checkApplyCount(1)(nil)
+				},
+			},
+		},
+	})
+}
+
+func TestIDPConfigResourceRefreshRetriesWhileReadReportsConfigAbsent(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	config := idpConfigMetadata(server.URL)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: idpConfigProviderFactories(5 * time.Second),
+		CheckDestroy:             service.checkDeactivated,
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig:        func() { service.update(func(s *idpConfigTestServer) { s.notFoundGets = 3 }) },
+				Config:           config,
+				ConfigPlanChecks: idpConfigEmptyPlan,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					tfresource.TestCheckResourceAttr(idpConfigResourceAddress, "active", "true"),
+					service.checkApplyCount(1),
+				),
+			},
+		},
+	})
+}
+
+func TestIDPConfigResourceDestroyRetriesWhileReadReportsConfigAbsent(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	config := idpConfigMetadata(server.URL)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: idpConfigProviderFactories(5 * time.Second),
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					service.update(func(s *idpConfigTestServer) {
+						// The refresh sees the configuration and the destroy's
+						// first reads do not.
+						s.getHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+							s.getHook = nil
+							s.notFoundGets = 3
+							return nil, false
+						}
+					})
+				},
+				Config:  config,
+				Destroy: true,
+				Check: tfresource.ComposeAggregateTestCheckFunc(
+					service.checkDeactivated,
+					service.checkApplyCount(2),
+				),
 			},
 		},
 	})
@@ -905,13 +960,13 @@ type idpConfigTestToken struct{}
 
 func (idpConfigTestToken) Token(context.Context) (string, error) { return "test-token", nil }
 
-func configuredIDPConfigResource(t *testing.T, endpoint string) frameworkresource.ResourceWithConfigure {
+func configuredIDPConfigResource(t *testing.T, endpoint string, resource frameworkresource.Resource) frameworkresource.ResourceWithConfigure {
 	t.Helper()
 	client, err := coreweave.NewClient(endpoint, "https://objects.example.test", 5*time.Second, idpConfigTestToken{}, "test-user-agent")
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, ok := iam.NewIDPConfigResource().(frameworkresource.ResourceWithConfigure)
+	r, ok := resource.(frameworkresource.ResourceWithConfigure)
 	if !ok {
 		t.Fatal("the IdP configuration resource does not accept provider data")
 	}
@@ -957,7 +1012,7 @@ func checkIDPConfigNotFoundWarning(t *testing.T, diagnostics diag.Diagnostics, d
 // directly against a server that has no configuration.
 func TestIDPConfigResourceWarnsWhenReadReportsConfigAbsent(t *testing.T) {
 	service, server := startIDPConfigTestServer(t)
-	r := configuredIDPConfigResource(t, server.URL)
+	r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResourceWithReadBackPolicy(200*time.Millisecond, testReadBackInitialDelay, testReadBackMaxDelay))
 
 	t.Run("refresh removes the resource from state", func(t *testing.T) {
 		resp := frameworkresource.ReadResponse{State: idpConfigResourceState(t, r, false)}
@@ -969,6 +1024,10 @@ func TestIDPConfigResourceWarnsWhenReadReportsConfigAbsent(t *testing.T) {
 	})
 
 	t.Run("import leaves the report to Terraform", func(t *testing.T) {
+		service, server := startIDPConfigTestServer(t)
+		var gets atomic.Int32
+		service.beforeGet = func() { gets.Add(1) }
+		r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResource())
 		resp := frameworkresource.ReadResponse{State: idpConfigResourceState(t, r, true)}
 		r.Read(t.Context(), frameworkresource.ReadRequest{State: idpConfigResourceState(t, r, true)}, &resp)
 		if !resp.State.Raw.IsNull() {
@@ -976,6 +1035,9 @@ func TestIDPConfigResourceWarnsWhenReadReportsConfigAbsent(t *testing.T) {
 		}
 		if len(resp.Diagnostics) != 0 {
 			t.Fatalf("expected no diagnostics, got %v", resp.Diagnostics)
+		}
+		if got := gets.Load(); got != 1 {
+			t.Fatalf("expected one read, got %d", got)
 		}
 	})
 
