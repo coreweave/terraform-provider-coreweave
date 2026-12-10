@@ -51,6 +51,18 @@ test('only release branch pushes can select a PR and start the full QA matrix', 
   assert.doesNotMatch(matrix, /continue-on-error:|always\(/);
 });
 
+test('the release branch passes the three required QA secrets to the reusable workflow', () => {
+  const matrix = job(readWorkflow('release-acceptance.yml'), 'acceptance-tests');
+  const call = readWorkflow('acceptance-test.yaml').split(/^jobs:/m)[0];
+  const names = ['COREWEAVE_API_TOKEN', 'COREWEAVE_OBJS_API_TOKEN', 'COREWEAVE_OBJS_API_ENDPOINT'];
+  const mapping = matrix.match(/^    secrets:\n((?:      .+\n)+)/m)?.[1];
+  assert.deepEqual(mapping?.trimEnd().split('\n').sort(),
+    names.map(name => '      ' + name + ': ${{ secrets.' + name + ' }}').sort());
+  for (const name of names) {
+    assert.ok(call.includes('      ' + name + ':\n        required: true'), name + ' must be declared as required');
+  }
+});
+
 test('the release acceptance result requires successful selection and all blocking suites', () => {
   const marker = job(readWorkflow('release-acceptance.yml'), 'release-acceptance');
   assert.ok(marker.includes("    name: 'Release acceptance for PR #${{ needs.select-acceptance.outputs.pr-number }}'"));
