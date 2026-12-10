@@ -20,6 +20,10 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
+// localTestPollInterval replaces production polling intervals in Terraform
+// tests that run against fakeObjectStorage.
+const localTestPollInterval = 10 * time.Millisecond
+
 // S3 operation names recorded by fakeObjectStorage.
 const (
 	opListBuckets         = "ListBuckets"

@@ -39,7 +39,8 @@ func NewInferenceGatewayResource() resource.Resource {
 }
 
 type InferenceGatewayResource struct {
-	client *coreweave.InferenceClient
+	client  *coreweave.InferenceClient
+	polling coreweave.Polling
 }
 
 // Nested model types.
@@ -314,6 +315,7 @@ func (r *InferenceGatewayResource) Configure(_ context.Context, req resource.Con
 	}
 
 	r.client = client.Inference
+	r.polling = client.Polling
 }
 
 func (r *InferenceGatewayResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -368,8 +370,9 @@ func (r *InferenceGatewayResource) Create(ctx context.Context, req resource.Crea
 			}
 			return gw, status.String(), nil
 		},
-		Timeout:    45 * time.Minute,
-		MinTimeout: 5 * time.Second,
+		Timeout:      45 * time.Minute,
+		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		PollInterval: r.polling.Interval,
 	}
 
 	raw, err := conf.WaitForStateContext(ctx)
@@ -472,8 +475,9 @@ func (r *InferenceGatewayResource) Update(ctx context.Context, req resource.Upda
 			}
 			return gw, status.String(), nil
 		},
-		Timeout:    20 * time.Minute,
-		MinTimeout: 5 * time.Second,
+		Timeout:      20 * time.Minute,
+		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		PollInterval: r.polling.Interval,
 	}
 
 	raw, err := conf.WaitForStateContext(ctx)
@@ -545,8 +549,9 @@ func (r *InferenceGatewayResource) Delete(ctx context.Context, req resource.Dele
 			gw := getResp.Gateway
 			return gw, gw.GetStatus().GetStatus().String(), nil
 		},
-		Timeout:    20 * time.Minute,
-		MinTimeout: 5 * time.Second,
+		Timeout:      20 * time.Minute,
+		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		PollInterval: r.polling.Interval,
 	}
 
 	_, err = conf.WaitForStateContext(ctx)

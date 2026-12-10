@@ -16,6 +16,12 @@ When a story closes a gap, replace the story link with the tests that now cover 
 | **Go** | The test calls Go functions directly, such as request builders, state mappers, validators and retry logic. | Every PR |
 | **Live** | Terraform runs against deployed QA services and creates real resources. These tests skip unless `TF_ACC` is set. | Release PRs only |
 
+TF tests against a local fake should use `provider.LocalTestProtoV6ProviderFactories(interval)`.
+Its provider polls at `interval` instead of the production polling intervals, retry backoff and readback confirmation delays, so pending states resolve in milliseconds.
+Timeouts are unchanged.
+Object Storage and Inference resources read this setting.
+Live tests keep using `provider.TestProtoV6ProviderFactories`.
+
 ## Running the PR tests
 
 Run the PR tests with `TF_ACC` unset:

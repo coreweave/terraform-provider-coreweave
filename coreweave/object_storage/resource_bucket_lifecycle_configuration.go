@@ -325,6 +325,7 @@ func (r *BucketLifecycleResource) Configure(_ context.Context, req resource.Conf
 		return
 	}
 	r.client = client
+	r.bucketPropagationOptions = s3PhaseOptionsFor(client.Polling)
 }
 
 func parseISO8601(s string) time.Time {

@@ -46,7 +46,7 @@ resource "coreweave_object_storage_bucket_policy" "test" {
 `, postCreateTestBucket, postCreateTestZone, postCreateTestPolicy)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		ProtoV6ProviderFactories: provider.LocalTestProtoV6ProviderFactories(localTestPollInterval),
 		Steps: []resource.TestStep{{
 			Config: config,
 			Check: resource.ComposeAggregateTestCheckFunc(
