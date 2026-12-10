@@ -896,21 +896,21 @@ func (r *IDPConfigResource) deactivate(ctx context.Context, request *directoryv1
 		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return
 	}
-	// proto3 reports a missing active field as false, so only a response
-	// echoing the full deactivated configuration confirms it.
+	// proto3 reports a missing active field as false, so only a configuration
+	// echoing the full deactivated settings confirms it, and a read reporting
+	// it absent may come from a replica that trails the write.
 	if checkApplied(config, request.GetIdpConfig()) == nil {
 		writes.record(request.GetIdpConfig(), idpConfigDeactivated)
 		return
 	}
-	confirmed, err := r.get(ctx, name)
-	if err != nil {
-		if coreweave.IsNotFoundError(err) {
-			return
-		}
+	confirmed, err := readBackCreated(ctx, r.readBackPolicy, "IdP configuration", func(readCtx context.Context) (*directoryv1alpha.IdpConfig, error) {
+		return r.get(readCtx, name)
+	})
+	if err != nil && !coreweave.IsNotFoundError(err) {
 		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return
 	}
-	if checkIDPConfigName(confirmed, name) != nil || confirmed.GetActive() {
+	if err != nil || checkApplied(confirmed, request.GetIdpConfig()) != nil {
 		diagnostics.AddError("Unable to Deactivate IdP Configuration", "The Directory API accepted the deactivation request, but Terraform could not confirm that the IdP configuration became inactive. Terraform retained the resource in state so the operation can be retried.")
 		return
 	}
