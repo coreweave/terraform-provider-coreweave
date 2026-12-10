@@ -50,6 +50,10 @@ jobs:
     with:
       pr-number: ${{ fromJSON(needs.select-acceptance.outputs.pr-number) }}
       suite: ${{ matrix.suite }}
+    secrets:
+      COREWEAVE_API_TOKEN: ${{ secrets.COREWEAVE_API_TOKEN }}
+      COREWEAVE_OBJS_API_ENDPOINT: ${{ secrets.COREWEAVE_OBJS_API_ENDPOINT }}
+      COREWEAVE_OBJS_API_TOKEN: ${{ secrets.COREWEAVE_OBJS_API_TOKEN }}
 
   release-acceptance:
     name: 'Release acceptance for PR #${{ needs.select-acceptance.outputs.pr-number }}'

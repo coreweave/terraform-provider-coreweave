@@ -12,6 +12,13 @@ name: Run Acceptance Test
         description: 'Test suite to run (e.g., cks, networking, object-storage)'
         required: true
         type: string
+    secrets:
+      COREWEAVE_API_TOKEN:
+        required: true
+      COREWEAVE_OBJS_API_ENDPOINT:
+        required: true
+      COREWEAVE_OBJS_API_TOKEN:
+        required: true
 
 concurrency:
   group: acceptance-test-${{ inputs.suite }}
