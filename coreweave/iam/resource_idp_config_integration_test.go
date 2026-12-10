@@ -21,11 +21,16 @@ import (
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
 	"connectrpc.com/connect/v2/connectproto"
+	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/iam"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
+	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
@@ -740,6 +745,156 @@ func TestIDPConfigResourceNotFoundRemovesState(t *testing.T) {
 				ExpectNonEmptyPlan: true,
 			},
 		},
+	})
+}
+
+func TestIDPConfigResourceDestroySucceedsWhenReadReportsConfigAbsent(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	config := idpConfigMetadata(server.URL)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy: func(*terraform.State) error {
+			if remote := service.snapshot(); !remote.GetActive() {
+				return fmt.Errorf("expected the destroy not to deactivate the configuration, got %v", remote)
+			}
+			return service.checkApplyCount(1)(nil)
+		},
+		Steps: []tfresource.TestStep{
+			{Config: config},
+			{
+				PreConfig: func() {
+					service.update(func(s *idpConfigTestServer) {
+						// The refresh sees the configuration and the destroy's
+						// own read does not.
+						s.getHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+							s.getHook = nil
+							s.notFoundGets = 1
+							return nil, false
+						}
+					})
+				},
+				Config:  config,
+				Destroy: true,
+			},
+		},
+	})
+}
+
+func TestIDPConfigResourceImportOfMissingConfigFails(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	config := idpConfigMetadata(server.URL)
+	missing := regexp.MustCompile(`Cannot import non-existent remote object`)
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+		CheckDestroy:             service.checkApplyCount(0),
+		Steps: []tfresource.TestStep{
+			{
+				Config: config + `
+import {
+  to = coreweave_iam_idp_config.test
+  id = "organizations/a1b2c3/idpConfigs/saml"
+}
+`,
+				ExpectError: missing,
+			},
+			{
+				Config:        config,
+				ResourceName:  idpConfigResourceAddress,
+				ImportState:   true,
+				ImportStateId: idpConfigTestName,
+				ExpectError:   missing,
+			},
+		},
+	})
+}
+
+type idpConfigTestToken struct{}
+
+func (idpConfigTestToken) Token(context.Context) (string, error) { return "test-token", nil }
+
+func configuredIDPConfigResource(t *testing.T, endpoint string) frameworkresource.ResourceWithConfigure {
+	t.Helper()
+	client, err := coreweave.NewClient(endpoint, "https://objects.example.test", 5*time.Second, idpConfigTestToken{}, "test-user-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, ok := iam.NewIDPConfigResource().(frameworkresource.ResourceWithConfigure)
+	if !ok {
+		t.Fatal("the IdP configuration resource does not accept provider data")
+	}
+	var resp frameworkresource.ConfigureResponse
+	r.Configure(t.Context(), frameworkresource.ConfigureRequest{ProviderData: client}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	return r
+}
+
+// idpConfigResourceState returns state for the test configuration as
+// ImportState leaves it, or, unless imported, as a managed resource has it.
+func idpConfigResourceState(t *testing.T, r frameworkresource.Resource, imported bool) tfsdk.State {
+	t.Helper()
+	var schemaResp frameworkresource.SchemaResponse
+	r.Schema(t.Context(), frameworkresource.SchemaRequest{}, &schemaResp)
+	state := tfsdk.State{Schema: schemaResp.Schema, Raw: tftypes.NewValue(schemaResp.Schema.Type().TerraformType(t.Context()), nil)}
+	diagnostics := state.SetAttribute(t.Context(), path.Root("organization_id"), "a1b2c3")
+	diagnostics.Append(state.SetAttribute(t.Context(), path.Root("name"), idpConfigTestName)...)
+	if !imported {
+		diagnostics.Append(state.SetAttribute(t.Context(), path.Root("active"), true)...)
+	}
+	if diagnostics.HasError() {
+		t.Fatal(diagnostics)
+	}
+	return state
+}
+
+func checkIDPConfigNotFoundWarning(t *testing.T, diagnostics diag.Diagnostics, details ...string) {
+	t.Helper()
+	if diagnostics.HasError() || len(diagnostics) != 1 || diagnostics[0].Severity() != diag.SeverityWarning || diagnostics[0].Summary() != "IdP Configuration Not Found" {
+		t.Fatalf("expected one IdP Configuration Not Found warning, got %v", diagnostics)
+	}
+	for _, detail := range append(details, idpConfigTestName, "may still exist and be active") {
+		if !strings.Contains(diagnostics[0].Detail(), detail) {
+			t.Errorf("expected the warning to contain %q, got %q", detail, diagnostics[0].Detail())
+		}
+	}
+}
+
+// The acceptance tests cannot observe warnings, so these call the resource
+// directly against a server that has no configuration.
+func TestIDPConfigResourceWarnsWhenReadReportsConfigAbsent(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	r := configuredIDPConfigResource(t, server.URL)
+
+	t.Run("refresh removes the resource from state", func(t *testing.T) {
+		resp := frameworkresource.ReadResponse{State: idpConfigResourceState(t, r, false)}
+		r.Read(t.Context(), frameworkresource.ReadRequest{State: idpConfigResourceState(t, r, false)}, &resp)
+		if !resp.State.Raw.IsNull() {
+			t.Fatalf("expected the resource removed from state, got %v", resp.State.Raw)
+		}
+		checkIDPConfigNotFoundWarning(t, resp.Diagnostics, "removed it from state", "terraform import <resource-address> "+idpConfigTestName)
+	})
+
+	t.Run("import leaves the report to Terraform", func(t *testing.T) {
+		resp := frameworkresource.ReadResponse{State: idpConfigResourceState(t, r, true)}
+		r.Read(t.Context(), frameworkresource.ReadRequest{State: idpConfigResourceState(t, r, true)}, &resp)
+		if !resp.State.Raw.IsNull() {
+			t.Fatalf("expected the resource removed from state, got %v", resp.State.Raw)
+		}
+		if len(resp.Diagnostics) != 0 {
+			t.Fatalf("expected no diagnostics, got %v", resp.Diagnostics)
+		}
+	})
+
+	t.Run("destroy succeeds without deactivating", func(t *testing.T) {
+		resp := frameworkresource.DeleteResponse{State: idpConfigResourceState(t, r, false)}
+		r.Delete(t.Context(), frameworkresource.DeleteRequest{State: idpConfigResourceState(t, r, false)}, &resp)
+		checkIDPConfigNotFoundWarning(t, resp.Diagnostics, "without deactivating it", "deactivate it outside Terraform", "destroy it again")
+		if err := service.checkApplyCount(0)(nil); err != nil {
+			t.Fatal(err)
+		}
 	})
 }
 
