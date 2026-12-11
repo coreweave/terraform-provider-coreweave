@@ -51,16 +51,23 @@ test('only release branch pushes can select a PR and start the full QA matrix', 
   assert.doesNotMatch(matrix, /continue-on-error:|always\(/);
 });
 
-test('the release branch passes the three required QA secrets to the reusable workflow', () => {
+test('the release branch passes only the shared QA API token to acceptance', () => {
   const matrix = job(readWorkflow('release-acceptance.yml'), 'acceptance-tests');
-  const call = readWorkflow('acceptance-test.yaml').split(/^jobs:/m)[0];
-  const names = ['COREWEAVE_API_TOKEN', 'COREWEAVE_OBJS_API_TOKEN', 'COREWEAVE_OBJS_API_ENDPOINT'];
-  const mapping = matrix.match(/^    secrets:\n((?:      .+\n)+)/m)?.[1];
-  assert.deepEqual(mapping?.trimEnd().split('\n').sort(),
-    names.map(name => '      ' + name + ': ${{ secrets.' + name + ' }}').sort());
-  for (const name of names) {
-    assert.ok(call.includes('      ' + name + ':\n        required: true'), name + ' must be declared as required');
+  const workflow = readWorkflow('acceptance-test.yaml');
+  const expectedMapping = '      COREWEAVE_API_TOKEN: ${{ secrets.COREWEAVE_API_TOKEN }}';
+  assert.equal(matrix.match(/^    secrets:\n((?:      .+\n)+)/m)?.[1].trimEnd(), expectedMapping);
+  assert.equal(workflow.match(/^    secrets:\n((?:      .+\n)+)/m)?.[1].trimEnd(),
+    '      COREWEAVE_API_TOKEN:\n        required: true');
+});
+
+test('all suites use the shared QA API and object storage uses QA S3', () => {
+  const workflow = readWorkflow('acceptance-test.yaml');
+  for (const id of ['sweep', 'test', 'nonblocking']) {
+    const section = job(workflow, id);
+    assert.match(section, /^      COREWEAVE_API_ENDPOINT: \$\{\{ vars\.COREWEAVE_API_ENDPOINT \}\}$/m);
+    assert.match(section, /^      COREWEAVE_API_TOKEN: \$\{\{ secrets\.COREWEAVE_API_TOKEN \}\}$/m);
   }
+  assert.match(workflow, /^env:\n  COREWEAVE_S3_ENDPOINT: \$\{\{ inputs\.suite == 'object_storage' && 'https:\/\/cwobject-staging\.com' \|\| '' \}\}$/m);
 });
 
 test('the release acceptance result requires successful selection and all blocking suites', () => {
