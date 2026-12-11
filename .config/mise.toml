@@ -3,7 +3,7 @@
 # https://github.com/jdx/mise/pull/6231
 [tools]
 go = "1.27.4"
-golangci-lint = "2.14.0"
+golangci-lint = "2.15.0"
 terraform = "1.16.5"
 
 # go backend is experimental
