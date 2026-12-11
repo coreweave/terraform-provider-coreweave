@@ -4,7 +4,7 @@ Use this guide to run quality assurance (QA) acceptance tests, clean up test res
 
 ## Running acceptance tests
 
-Install the Go and Terraform versions from [.config/mise.toml](.config/mise.toml). Configure `COREWEAVE_API_ENDPOINT` and `COREWEAVE_API_TOKEN` for the designated QA organization through your approved credential setup. Continuous integration (CI) obtains these from the `QA` environment. CoreWeave AI Object Storage uses its own QA endpoint and token. Don't rely on the unit-test endpoint defaults for a live run.
+Install the Go and Terraform versions from [.config/mise.toml](.config/mise.toml). Configure `COREWEAVE_API_ENDPOINT` and `COREWEAVE_API_TOKEN` for the designated QA organization through your approved credential setup. Continuous integration (CI) obtains these from the `QA` environment. Object storage uses the same API endpoint and token. For local object-storage tests, also set `COREWEAVE_S3_ENDPOINT=https://cwobject-staging.com` to send S3 requests to QA, as CI does. Don't rely on the unit-test endpoint defaults for a live run.
 
 Run one suite or a space-separated list:
 
