@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -134,6 +135,21 @@ type Client struct {
 	s3Now            func() time.Time
 	s3CacheIdentity  string
 	userAgent        string
+
+	instanceState sync.Map
+}
+
+// InstanceState returns the value stored under key, first storing the result
+// of create if there is none. The provider builds a client each time it is
+// configured, so the value is shared by the operations of one provider
+// instance and never by another instance, such as one in a later Terraform
+// run.
+func (c *Client) InstanceState(key any, create func() any) any {
+	if value, ok := c.instanceState.Load(key); ok {
+		return value
+	}
+	value, _ := c.instanceState.LoadOrStore(key, create())
+	return value
 }
 
 func IsNotFoundError(err error) bool {
