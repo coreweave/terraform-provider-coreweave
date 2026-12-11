@@ -1,5 +1,29 @@
 # Changelog
 
+## [0.30.0](https://github.com/coreweave/terraform-provider-coreweave/compare/v0.29.0...v0.30.0) (2026-12-11)
+
+
+### Features
+
+* add service account resource ([#530](https://github.com/coreweave/terraform-provider-coreweave/issues/530)) ([df1a2ae](https://github.com/coreweave/terraform-provider-coreweave/commit/df1a2ae58fba68c02072cf09e86a912f15e6e8e5))
+* **iam:** add access policy resource ([#572](https://github.com/coreweave/terraform-provider-coreweave/issues/572)) ([8ffd1ad](https://github.com/coreweave/terraform-provider-coreweave/commit/8ffd1adbb143c465fb25b372278147e0c0327e34))
+* **iam:** add access policy roles data source ([#578](https://github.com/coreweave/terraform-provider-coreweave/issues/578)) ([87f2099](https://github.com/coreweave/terraform-provider-coreweave/commit/87f20994f9a0a1264643cc50cddd8b0e80a2704b))
+* **workload-federation:** service account OIDC trust config resource ([#531](https://github.com/coreweave/terraform-provider-coreweave/issues/531)) ([d6f2e96](https://github.com/coreweave/terraform-provider-coreweave/commit/d6f2e96355feb4c3e95b1967da975194339d0a17))
+
+
+### Bug Fixes
+
+* **iam:** preserve normalized OIDC trust config CEL ([#589](https://github.com/coreweave/terraform-provider-coreweave/issues/589)) ([d9d95bd](https://github.com/coreweave/terraform-provider-coreweave/commit/d9d95bdc52465d43ca6fb4f182f80c632569a86e))
+* **inference:** Complete updates once resources are applied ([#556](https://github.com/coreweave/terraform-provider-coreweave/issues/556)) ([b4fa8d8](https://github.com/coreweave/terraform-provider-coreweave/commit/b4fa8d84021341b1c68c380130fff22b0780f414))
+* **inference:** Correct autoscaling priority range ([#580](https://github.com/coreweave/terraform-provider-coreweave/issues/580)) ([f2f0359](https://github.com/coreweave/terraform-provider-coreweave/commit/f2f03594071b9c825c8da24d7d2d3fa89d32ad88))
+
+
+### Dependency Updates
+
+* **container_registry:** update container-registry-api generated clients - abandoned ([#523](https://github.com/coreweave/terraform-provider-coreweave/issues/523)) ([4552ffd](https://github.com/coreweave/terraform-provider-coreweave/commit/4552ffd4e28759fd0135debf1c9847e336404800))
+* update go ( 1.27.2 → 1.27.4 ) ([#595](https://github.com/coreweave/terraform-provider-coreweave/issues/595)) ([23b5dd6](https://github.com/coreweave/terraform-provider-coreweave/commit/23b5dd6775dc2483367aa4ff1c28c112b30daff2))
+* update go dependencies ([#596](https://github.com/coreweave/terraform-provider-coreweave/issues/596)) ([86e2e1a](https://github.com/coreweave/terraform-provider-coreweave/commit/86e2e1a0ca3db4de515e12017efa21af009091d4))
+
 ## [0.29.0](https://github.com/coreweave/terraform-provider-coreweave/compare/v0.28.0...v0.29.0) (2026-11-06)
 
 
