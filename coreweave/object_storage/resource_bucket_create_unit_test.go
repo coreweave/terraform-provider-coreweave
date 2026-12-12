@@ -268,7 +268,7 @@ func TestCreateBucketSafely(t *testing.T) {
 		t.Parallel()
 
 		client := &scriptedBucketClient{listOutputs: []*s3.ListBucketsOutput{{}}}
-		if err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A"); err != nil {
+		if err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A", s3PhaseOptions{}); err != nil {
 			t.Fatalf("createBucketSafely() error = %v", err)
 		}
 		if client.createCalls != 1 {
@@ -286,7 +286,7 @@ func TestCreateBucketSafely(t *testing.T) {
 			{Buckets: []s3types.Bucket{bucket("target-prefix")}, ContinuationToken: aws.String("page-2")},
 			{Buckets: []s3types.Bucket{bucket("target")}},
 		}}
-		err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A")
+		err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A", s3PhaseOptions{})
 		var alreadyExistsErr *bucketAlreadyExistsError
 		if !errors.As(err, &alreadyExistsErr) {
 			t.Fatalf("createBucketSafely() error = %v, want already-exists error", err)
@@ -301,7 +301,7 @@ func TestCreateBucketSafely(t *testing.T) {
 
 		buckets := make([]s3types.Bucket, bucketPreflightPageSize)
 		client := &scriptedBucketClient{listOutputs: []*s3.ListBucketsOutput{{Buckets: buckets}}}
-		if err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A"); err == nil {
+		if err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A", s3PhaseOptions{}); err == nil {
 			t.Fatal("createBucketSafely() error = nil, want incomplete-enumeration error")
 		}
 		if client.createCalls != 0 {
@@ -323,7 +323,7 @@ func TestCreateBucketSafely(t *testing.T) {
 			}},
 		}
 
-		if err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A"); err != nil {
+		if err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A", s3PhaseOptions{}); err != nil {
 			t.Fatalf("createBucketSafely() error = %v", err)
 		}
 		if client.createCalls != 1 {
@@ -352,14 +352,14 @@ func TestCreateBucketSafely(t *testing.T) {
 		}
 		waits := 0
 
-		if err := createBucketSafelyWithOptions(
+		if err := createBucketSafely(
 			t.Context(),
 			client,
 			"target",
 			"US-EAST-04A",
 			immediateS3PhaseOptions(&waits),
 		); err != nil {
-			t.Fatalf("createBucketSafelyWithOptions() error = %v", err)
+			t.Fatalf("createBucketSafely() error = %v", err)
 		}
 		if client.createCalls != 1 || len(client.listInputs) != 3 || client.locationCalls != 2 || waits != 1 {
 			t.Fatalf("calls: Create=%d List=%d Location=%d waits=%d, want 1, 3, 2, 1", client.createCalls, len(client.listInputs), client.locationCalls, waits)
@@ -380,7 +380,7 @@ func TestCreateBucketSafely(t *testing.T) {
 			}},
 		}
 
-		if err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A"); err == nil {
+		if err := createBucketSafely(t.Context(), client, "target", "US-EAST-04A", s3PhaseOptions{}); err == nil {
 			t.Fatal("createBucketSafely() error = nil, want conflicting-zone rejection")
 		}
 		if client.createCalls != 1 {
@@ -612,14 +612,14 @@ func TestCreateBucketSafelyReconcilesHTTPAttemptTimeout(t *testing.T) {
 	})
 	waits := 0
 
-	if err := createBucketSafelyWithOptions(
+	if err := createBucketSafely(
 		t.Context(),
 		client,
 		bucketName,
 		zone,
 		immediateS3PhaseOptions(&waits),
 	); err != nil {
-		t.Fatalf("createBucketSafelyWithOptions() error = %v", err)
+		t.Fatalf("createBucketSafely() error = %v", err)
 	}
 	if transport.createCalls != 1 {
 		t.Fatalf("CreateBucket sends = %d, want 1", transport.createCalls)
@@ -749,7 +749,7 @@ func TestBucketCreateRetainsIdentityWhenReadinessTimesOut(t *testing.T) {
 		s3ClientForZone: func(context.Context, string) (*s3.Client, error) {
 			return s3Client, nil
 		},
-		postCreateOptions: s3PhaseOptions{
+		bucketPropagationOptions: s3PhaseOptions{
 			now:   time.Now,
 			delay: func(int) time.Duration { return 0 },
 			wait: func(context.Context, time.Duration) error {

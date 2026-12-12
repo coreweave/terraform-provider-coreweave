@@ -125,6 +125,10 @@ type Client struct {
 	SandboxRunnerManagement sandboxv1connect.RunnerManagementServiceClient
 	Directory               directoryv1alphaconnect.DirectoryServiceClient
 
+	// Polling sets how often resources poll for eventual consistency. The
+	// provider leaves it zero outside local tests.
+	Polling Polling
+
 	apiEndpoint      string
 	httpClient       *http.Client
 	s3Endpoint       string

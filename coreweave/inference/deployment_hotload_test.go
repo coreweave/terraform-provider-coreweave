@@ -112,7 +112,7 @@ resource "coreweave_inference_deployment" "test" {
 			const address = "coreweave_inference_deployment.test"
 			//nolint:forbidigo // Local mock lifecycle is sequential and uses t.Setenv.
 			testresource.Test(t, testresource.TestCase{
-				IsUnitTest: true, ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+				IsUnitTest: true, ProtoV6ProviderFactories: provider.LocalTestProtoV6ProviderFactories(localTestPollInterval),
 				Steps: []testresource.TestStep{
 					{Config: config},
 					// Forget the local state without deleting the mock deployment, then import it persistently.

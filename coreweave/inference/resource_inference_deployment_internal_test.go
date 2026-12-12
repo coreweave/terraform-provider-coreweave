@@ -11,6 +11,7 @@ import (
 	inferencev1 "buf.build/gen/go/coreweave/inference/protocolbuffers/go/coreweave/inference/v1alpha1"
 	"connectrpc.com/connect/v2"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 )
 
 // stubDeploymentServiceClient satisfies the Connect DeploymentServiceClient by
@@ -353,6 +354,37 @@ func TestDeletedRefresh(t *testing.T) {
 			}
 			if state != tc.wantState {
 				t.Fatalf("state = %q, want %q", state, tc.wantState)
+			}
+		})
+	}
+}
+
+// TestStateChangeConfPolling verifies that waiters keep production polling
+// unless the provider overrides it for local tests.
+func TestStateChangeConfPolling(t *testing.T) {
+	t.Parallel()
+
+	const interval = 10 * time.Millisecond
+	tests := map[string]struct {
+		polling          coreweave.Polling
+		wantMinTimeout   time.Duration
+		wantPollInterval time.Duration
+	}{
+		"production":     {coreweave.Polling{}, 5 * time.Second, 0},
+		"local override": {coreweave.Polling{Interval: interval}, interval, interval},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := &InferenceDeploymentResource{polling: tc.polling}
+			for waiter, conf := range map[string]retry.StateChangeConf{
+				"update": r.updateStateChangeConf(context.Background(), "dep-1"),
+				"delete": r.deleteStateChangeConf(context.Background(), "dep-1"),
+			} {
+				if conf.MinTimeout != tc.wantMinTimeout || conf.PollInterval != tc.wantPollInterval {
+					t.Fatalf("%s waiter MinTimeout = %v, PollInterval = %v; want %v, %v",
+						waiter, conf.MinTimeout, conf.PollInterval, tc.wantMinTimeout, tc.wantPollInterval)
+				}
 			}
 		})
 	}
