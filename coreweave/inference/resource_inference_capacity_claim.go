@@ -177,10 +177,10 @@ func (r *InferenceCapacityClaimResource) Schema(_ context.Context, _ resource.Sc
 					"zones": schema.SetAttribute{
 						ElementType:         types.StringType,
 						Required:            true,
-						MarkdownDescription: "The availability zones where the capacity claim may use resources from (e.g. `US-WEST-04A`), case-sensitive. At least one is required.",
+						MarkdownDescription: "The availability zones where the capacity claim may use resources from (e.g. `US-WEST-04A`), case-sensitive. Exactly one zone is currently supported for managed capacity claims.",
 						PlanModifiers:       []planmodifier.Set{setplanmodifier.RequiresReplace()},
 						Validators: []validator.Set{
-							setvalidator.SizeAtLeast(1),
+							setvalidator.SizeBetween(1, 1),
 						},
 					},
 				},
