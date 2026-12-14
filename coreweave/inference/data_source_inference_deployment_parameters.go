@@ -33,6 +33,7 @@ type InferenceDeploymentParametersDataSourceModel struct {
 	EngineEnvOptions     types.Map `tfsdk:"engine_env_options"`
 	RuntimeEngineOptions types.Map `tfsdk:"runtime_engine_options"`
 	InstanceTypes        types.Set `tfsdk:"instance_types"`
+	ZoneInstanceTypes    types.Map `tfsdk:"zone_instance_types"`
 }
 
 var (
@@ -148,7 +149,9 @@ func (d *InferenceDeploymentParametersDataSource) Schema(_ context.Context, _ da
 					},
 				},
 			},
+			"zone_instance_types": deploymentZoneInstanceTypesAttribute(),
 			"instance_types": schema.SetAttribute{
+				DeprecationMessage:  "Use zone_instance_types, which reports instance types and preemptible capacity availability per zone.",
 				Computed:            true,
 				ElementType:         types.StringType,
 				MarkdownDescription: "Available instance types for deployments.",
@@ -269,7 +272,7 @@ func (d *InferenceDeploymentParametersDataSource) Read(ctx context.Context, _ da
 	// instance_types
 	var instanceTypeVals []attr.Value
 	if resourceParams := msg.GetResourceParameters(); resourceParams != nil {
-		instanceTypes := resourceParams.GetInstanceTypes()
+		instanceTypes := resourceParams.GetInstanceTypes() //nolint:staticcheck // Preserve the deprecated Terraform output during migration.
 		instanceTypeVals = make([]attr.Value, len(instanceTypes))
 		for i, it := range instanceTypes {
 			instanceTypeVals[i] = types.StringValue(it)
@@ -277,6 +280,12 @@ func (d *InferenceDeploymentParametersDataSource) Read(ctx context.Context, _ da
 	}
 	data.InstanceTypes = types.SetValueMust(types.StringType, instanceTypeVals)
 
+	zoneTypes, zoneDiags := deploymentZoneInstanceTypesValue(msg.GetResourceParameters().GetZoneInstanceTypes())
+	resp.Diagnostics.Append(zoneDiags...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	data.ZoneInstanceTypes = zoneTypes
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
 
