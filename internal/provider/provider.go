@@ -57,10 +57,10 @@ var TestProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServer, 
 }
 
 // LocalTestProtoV6ProviderFactories returns provider factories for tests
-// against a local fake service. Their provider polls every interval instead
-// of using production polling intervals, retry backoff and confirmation
-// delays. Timeouts are unchanged. Live acceptance tests must use
-// TestProtoV6ProviderFactories.
+// against a local fake service. Their provider uses interval for resource
+// polling, S3 convergence retries and readback confirmation delays. Timeouts
+// and the HTTP and S3 clients' own retry backoff are unchanged. Live
+// acceptance tests must use TestProtoV6ProviderFactories.
 func LocalTestProtoV6ProviderFactories(interval time.Duration) map[string]func() (tfprotov6.ProviderServer, error) {
 	return map[string]func() (tfprotov6.ProviderServer, error){
 		providerTypeName: providerserver.NewProtocol6WithError(&CoreweaveProvider{

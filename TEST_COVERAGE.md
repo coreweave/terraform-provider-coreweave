@@ -30,8 +30,10 @@ Start from one of these worked examples:
 * **Connect:** `TestDeploymentPDLifecycle` in [`deployment_pd_test.go`](coreweave/inference/deployment_pd_test.go) applies, imports and plans an Inference deployment against a local Connect service.
 
 TF tests against a local fake should use `provider.LocalTestProtoV6ProviderFactories(interval)`.
-Its provider polls at `interval` instead of the production polling intervals, retry backoff and readback confirmation delays, so pending states resolve in milliseconds.
+Its provider uses `interval` for resource polling, S3 convergence retries and readback confirmation delays, so pending states resolve in milliseconds.
 Timeouts are unchanged.
+The HTTP and S3 clients keep their own retry backoff: the AWS SDK retryer backs off for up to 5 seconds between attempts.
+A local test that scripts a retryable transport failure can therefore wait longer than `interval`.
 Object Storage and Inference resources read this setting.
 Live tests keep using `provider.TestProtoV6ProviderFactories`.
 
@@ -168,7 +170,7 @@ Several of them loop over both child resources, `access_configuration` and `life
 Ordinary PRs run zero QA jobs.
 Release PRs run every suite in the order `caller_identity`, `cks`, `networking`, `object_storage`, `inference`, `container_registry` and `iam`.
 
-### Cases and mutating steps
+### Cases, steps and resource operations
 
 Live cases count top-level tests and each parameterized subtest that skips without `TF_ACC`.
 A subtest that runs its steps for several parameters counts once per parameter, so `TestAccNamespaceBootstrap` counts twice.
@@ -179,23 +181,41 @@ Mutating steps exclude import, plan-only and expected-error steps, steps whose p
 Mutating steps estimate how many test steps change resources.
 They aren't a count of resource operations.
 One step can create several resources: `TestInferenceReservedCapacity` creates a capacity claim, a gateway and a deployment in one step.
-Each case also destroys its resources at the end.
-To estimate QA resource operations, count the resources each step affects and the teardown separately.
 
-| Suite | Live cases | Steps | Mutating steps |
-| --- | --- | --- | --- |
-| `caller_identity` | 1 | 1 | 0 |
-| `cks` (required) | 9 | 36 | 26 |
-| `cks` (non-blocking `cluster_lifecycle`) | 1 | 7 | 3 |
-| `networking` | 7 | 20 | 10 |
-| `object_storage` | 13 | 62 | 42 |
-| `inference` | 7 | 16 | 7 |
-| `container_registry` | 10 | 30 | 24 |
-| `iam` | 2 | 9 | 5 |
-| **Required total** | **49** | **174** | **114** |
+Estimated operations count the resource operations each case performs, read from its steps and configurations:
+
+* A create, an in-place update and a destroy count 1 per resource.
+* A replacement counts 2 per resource, because it destroys and recreates the resource.
+* Removing a resource from the configuration counts 1 destroy.
+* Teardown counts 1 destroy per resource still in state at the end.
+* Data sources, imports, plan-only steps, expected errors and no-op steps count 0.
+
+For example, IAM's five mutating steps perform eight operations.
+The access policy is created, updated and destroyed, for three.
+The service account is created, updated, replaced by a taint and destroyed, for five.
+
+| Suite | Live cases | Steps | Mutating steps | Estimated operations |
+| --- | --- | --- | --- | --- |
+| `caller_identity` | 1 | 1 | 0 | 0 |
+| `cks` (required) | 9 | 36 | 26 | 56 |
+| `cks` (non-blocking `cluster_lifecycle`) | 1 | 7 | 3 | 7 |
+| `networking` | 7 | 20 | 10 | 17 |
+| `object_storage` | 13 | 62 | 42 | 86 |
+| `inference` | 7 | 16 | 7 | 17 |
+| `container_registry` | 10 | 30 | 24 | 37 |
+| `iam` | 2 | 9 | 5 | 8 |
+| **Required total** | **49** | **174** | **114** | **221** |
 
 `caller_identity` and the three Inference `*_parameters` cases only read data sources, so they change no resources.
 `networking` runs seven live subtests from three test functions.
+
+The estimates leave out work outside Terraform resources:
+
+* `TestBucketInventoryDisappears` deletes its inventory configuration through S3 before teardown, so its teardown destroys two resources instead of three.
+* `TestAccNamespaceNonemptyDestroy` pushes one image to its namespace and makes one delete attempt that is expected to fail.
+  Its `force_destroy` update changes only Terraform state.
+* Container Registry access configurations and lifecycle policies are singletons, so their create and destroy are an update and a reset of the namespace's settings.
+* One networking subtest expects the API to reject a create.
 
 ### Release-PR job runtime
 
@@ -218,13 +238,16 @@ Suites run in parallel, so the slowest job sets the release-PR acceptance time.
 In #547, CKS finished last, 28m 50s after the first sweep started.
 In #549, CKS finished 26m 54s after the first sweep started, but the Object Storage test job waited 27 minutes after its sweep and finished last at 31m 25s.
 
-IAM live tests were added after the 0.29.0 release, so no release PR has run them yet.
-Record their runtime from the next release PR.
+IAM live tests were added after the 0.29.0 release, and no release PR has completed them yet.
+The 0.30.0 release PR (#557) attempted them in [run 48819645408](https://github.com/coreweave/terraform-provider-coreweave/actions/runs/48819645408) on December 11, 2026.
+Its IAM sweep failed after 3m 26s because requests to the QA caller identity endpoint timed out, so the IAM test and non-blocking jobs were skipped.
+The PR merged while the acceptance run for its final commit was waiting for `QA` environment approval, so that run measured nothing either.
+Record IAM runtime from the first release PR whose IAM jobs complete.
 
 ### Opt-in cases
 
 These cases are excluded from the CI baseline above:
 
-| Case | Steps | Mutating steps | Prerequisites |
-| --- | --- | --- | --- |
-| `TestInferenceHotLoadAcceptance` | 12 | 4 | `TF_ACC=1`, `INFR_HOTLOAD_ACCEPTANCE=1`, staging and checkpoint fixtures, and a GPU. |
+| Case | Steps | Mutating steps | Estimated operations | Prerequisites |
+| --- | --- | --- | --- | --- |
+| `TestInferenceHotLoadAcceptance` | 12 | 4 | 8 | `TF_ACC=1`, `INFR_HOTLOAD_ACCEPTANCE=1`, staging and checkpoint fixtures, and a GPU. |

@@ -7,8 +7,9 @@ import "time"
 // Local tests set Interval on their own provider instance so polling against
 // a fake service finishes quickly.
 type Polling struct {
-	// Interval, when positive, replaces every polling interval, retry backoff
-	// and confirmation delay. Timeouts are unchanged.
+	// Interval, when positive, replaces resource polling intervals, S3
+	// convergence retry delays and readback confirmation delays. Timeouts and
+	// the HTTP and S3 clients' own retry backoff are unchanged.
 	Interval time.Duration
 }
 
