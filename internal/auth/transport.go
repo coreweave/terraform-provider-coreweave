@@ -1,21 +1,25 @@
 package auth
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/hashicorp/terraform-plugin-log/tflog"
 )
 
 type transport struct {
-	base          http.RoundTripper
-	source        accessTokenSource
-	allowedScheme string
-	allowedHost   string
+	base           http.RoundTripper
+	source         accessTokenSource
+	allowedScheme  string
+	allowedHost    string
+	attemptTimeout time.Duration
 }
 
 // NewTransport attaches a fresh bearer token to each request attempt addressed
@@ -44,6 +48,16 @@ func NewTransport(base http.RoundTripper, source accessTokenSource, endpoint str
 	}, nil
 }
 
+// NewTransportWithTimeout starts the API attempt timeout after authentication.
+func NewTransportWithTimeout(base http.RoundTripper, source accessTokenSource, endpoint string, timeout time.Duration) (http.RoundTripper, error) {
+	wrapped, err := NewTransport(base, source, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	wrapped.(*transport).attemptTimeout = timeout
+	return wrapped, nil
+}
+
 func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if !t.shouldAuthenticate(req.URL) {
 		tflog.Warn(req.Context(), "sending request without authentication: it is not addressed to the configured API endpoint", map[string]any{
@@ -52,7 +66,7 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		})
 		request := req.Clone(req.Context())
 		request.Header.Del("Authorization")
-		return t.base.RoundTrip(request)
+		return t.roundTripAPI(request)
 	}
 
 	request := req.Clone(req.Context())
@@ -63,7 +77,39 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		closeRequestBody(req)
 		return nil, err
 	}
-	return t.base.RoundTrip(request)
+	return t.roundTripAPI(request)
+}
+
+func (t *transport) roundTripAPI(req *http.Request) (*http.Response, error) {
+	if t.attemptTimeout <= 0 {
+		return t.base.RoundTrip(req)
+	}
+	ctx, cancel := context.WithTimeout(req.Context(), t.attemptTimeout)
+	response, err := t.base.RoundTrip(req.Clone(ctx))
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	response.Body = &attemptBody{ReadCloser: response.Body, cancel: cancel}
+	return response, nil
+}
+
+type attemptBody struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+func (b *attemptBody) Read(p []byte) (int, error) {
+	n, err := b.ReadCloser.Read(p)
+	if err != nil {
+		b.cancel()
+	}
+	return n, err
+}
+
+func (b *attemptBody) Close() error {
+	defer b.cancel()
+	return b.ReadCloser.Close()
 }
 
 func isNilTokenSource(source accessTokenSource) bool {

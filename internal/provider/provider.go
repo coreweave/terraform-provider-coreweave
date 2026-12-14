@@ -70,7 +70,6 @@ type CoreweaveProvider struct {
 
 // CoreweaveProviderModel describes the provider data model.
 type CoreweaveProviderModel struct {
-	OrgID          types.String                 `tfsdk:"org_id"`
 	Endpoint       types.String                 `tfsdk:"endpoint"`
 	S3Endpoint     types.String                 `tfsdk:"s3_endpoint"`
 	Token          types.String                 `tfsdk:"token"`
@@ -90,10 +89,6 @@ func (p *CoreweaveProvider) ConfigValidators(context.Context) []provider.ConfigV
 func (p *CoreweaveProvider) Schema(ctx context.Context, req provider.SchemaRequest, resp *provider.SchemaResponse) {
 	resp.Schema = schema.Schema{
 		Attributes: map[string]schema.Attribute{
-			orgIDAttributeName: schema.StringAttribute{
-				MarkdownDescription: fmt.Sprintf("The target organization for resource operations. This is separate from the organization owning an authenticating service account and can also be set with `%s`.", CoreweaveOrgIDEnvVar),
-				Optional:            true,
-			},
 			"authentication": authenticationSchema(),
 			"endpoint": schema.StringAttribute{
 				MarkdownDescription: fmt.Sprintf("CoreWeave API Endpoint. This can also be set via the %s environment variable, which takes precedence. Defaults to `%s`", CoreweaveApiEndpointEnvVar, CoreweaveApiEndpointDefault),
@@ -217,7 +212,7 @@ func BuildClient(ctx context.Context, model CoreweaveProviderModel, tfVersion, p
 	tflog.Debug(ctx, fmt.Sprintf("using http client timeout: %v", timeout))
 	userAgent := fmt.Sprintf("Terraform/%s terraform-provider-coreweave/%s (+https://github.com/coreweave/terraform-provider-coreweave)", tfVersion, providerVersion)
 
-	tokenSource, err := resolveAccessTokenSource(model, endpoint, timeout)
+	tokenSource, err := resolveAccessTokenSource(model, endpoint)
 	if err != nil {
 		return nil, err
 	}
@@ -236,8 +231,7 @@ func BuildClient(ctx context.Context, model CoreweaveProviderModel, tfVersion, p
 		tokenSource,
 		userAgent,
 		coreweave.ClientOptions{
-			S3AttemptTimeout:       s3Timeout,
-			ResourceOrganizationID: resolveResourceOrganizationID(model),
+			S3AttemptTimeout: s3Timeout,
 		},
 		userAgentInterceptor,
 		coreweave.TFLogInterceptor(),

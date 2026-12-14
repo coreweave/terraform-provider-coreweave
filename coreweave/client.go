@@ -29,8 +29,7 @@ import (
 )
 
 type ClientOptions struct {
-	S3AttemptTimeout       time.Duration
-	ResourceOrganizationID string
+	S3AttemptTimeout time.Duration
 }
 
 var nextClientIdentity atomic.Uint64
@@ -63,7 +62,7 @@ func NewClientWithOptions(
 	interceptors ...connect.ClientInterceptor,
 ) (*Client, error) {
 	rc := retryablehttp.NewClient()
-	rc.HTTPClient.Timeout = timeout
+	rc.HTTPClient.Timeout = 0
 	rc.RetryMax = 10
 	rc.RetryWaitMin = 200 * time.Millisecond
 	rc.RetryWaitMax = 5 * time.Second
@@ -73,7 +72,7 @@ func NewClientWithOptions(
 	// than 501 while rejecting permanent request and certificate failures.
 	rc.CheckRetry = RetryPolicy
 
-	authenticatedTransport, err := auth.NewTransport(rc.HTTPClient.Transport, tokenSource, endpoint)
+	authenticatedTransport, err := auth.NewTransportWithTimeout(rc.HTTPClient.Transport, tokenSource, endpoint, timeout)
 	if err != nil {
 		return nil, err
 	}
@@ -98,13 +97,12 @@ func NewClientWithOptions(
 			CapacityClaimServiceClient: inferencev1alpha1connect.NewCapacityClaimServiceClient(rpcClient),
 			GatewayServiceClient:       inferencev1alpha1connect.NewGatewayServiceClient(rpcClient),
 		},
-		apiEndpoint:            endpoint,
-		resourceOrganizationID: options.ResourceOrganizationID,
-		httpClient:             c,
-		s3Endpoint:             s3Endpoint,
-		s3AttemptTimeout:       options.S3AttemptTimeout,
-		s3CacheIdentity:        tokenSourceCacheIdentity(tokenSource),
-		userAgent:              userAgent,
+		apiEndpoint:      endpoint,
+		httpClient:       c,
+		s3Endpoint:       s3Endpoint,
+		s3AttemptTimeout: options.S3AttemptTimeout,
+		s3CacheIdentity:  tokenSourceCacheIdentity(tokenSource),
+		userAgent:        userAgent,
 	}, nil
 }
 
@@ -127,22 +125,15 @@ type Client struct {
 	SandboxRunnerManagement sandboxv1connect.RunnerManagementServiceClient
 	Directory               directoryv1alphaconnect.DirectoryServiceClient
 
-	apiEndpoint            string
-	resourceOrganizationID string
-	httpClient             *http.Client
-	s3Endpoint             string
-	s3AttemptTimeout       time.Duration
-	s3HTTPTransport        http.RoundTripper
-	s3Retryer              func() aws.Retryer
-	s3Now                  func() time.Time
-	s3CacheIdentity        string
-	userAgent              string
-}
-
-// ResourceOrganizationID returns the provider's target organization context.
-// Individual resources continue to control whether and how they use it.
-func (c *Client) ResourceOrganizationID() string {
-	return c.resourceOrganizationID
+	apiEndpoint      string
+	httpClient       *http.Client
+	s3Endpoint       string
+	s3AttemptTimeout time.Duration
+	s3HTTPTransport  http.RoundTripper
+	s3Retryer        func() aws.Retryer
+	s3Now            func() time.Time
+	s3CacheIdentity  string
+	userAgent        string
 }
 
 func IsNotFoundError(err error) bool {
