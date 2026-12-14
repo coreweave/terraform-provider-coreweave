@@ -71,6 +71,7 @@ var (
 		"type":             types.StringType,
 		"status":           types.StringType,
 		"last_update_time": types.StringType,
+		"zone":             types.StringType,
 		"reason":           types.StringType,
 		"message":          types.StringType,
 	}
@@ -161,6 +162,7 @@ func conditionsListFromStatus(conds []*inferencev1.Condition) (types.List, diag.
 			"type":             types.StringValue(c.GetType()),
 			"status":           types.StringValue(c.GetStatus().String()),
 			"last_update_time": types.StringValue(lastUpdate),
+			"zone":             types.StringValue(c.GetZone()),
 			"reason":           types.StringValue(c.GetReason()),
 			"message":          types.StringValue(c.GetMessage()),
 		})
@@ -233,6 +235,7 @@ type DeploymentPDModel struct {
 }
 
 type ConditionModel struct {
+	Zone           types.String `tfsdk:"zone"`
 	Type           types.String `tfsdk:"type"`
 	Status         types.String `tfsdk:"status"`
 	LastUpdateTime types.String `tfsdk:"last_update_time"`
@@ -309,6 +312,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 							Computed:            true,
 							MarkdownDescription: "The condition status (`True`, `False`, or `Unknown`).",
 						},
+						"zone": schema.StringAttribute{Computed: true, MarkdownDescription: "Zone associated with this condition; empty for conditions that apply globally."},
 						"last_update_time": schema.StringAttribute{
 							Computed:            true,
 							MarkdownDescription: "RFC3339 timestamp of the last condition transition.",

@@ -65,6 +65,7 @@ Read-Only:
 - `reason` (String) A short, machine-readable reason for the condition's last transition.
 - `status` (String) The condition status (`True`, `False`, or `Unknown`).
 - `type` (String) The condition type (e.g. `Ready`, `Progressing`).
+- `zone` (String) Zone associated with this condition; empty for conditions that apply globally.
 
 ## Import
 
