@@ -159,7 +159,7 @@ Optional:
 
 Required:
 
-- `prefill_autoscaling` (Attributes) Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. The prefill pool uses the API default capacity classes and does not inherit `autoscaling.capacity_classes`. (see [below for nested schema](#nestedatt--pd--prefill_autoscaling))
+- `prefill_autoscaling` (Attributes) Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. Set capacity classes and claims independently for each pool; omitted prefill settings use API defaults. (see [below for nested schema](#nestedatt--pd--prefill_autoscaling))
 - `prefill_resources` (Attributes) GPU resource configuration for the prefill pool. (see [below for nested schema](#nestedatt--pd--prefill_resources))
 
 <a id="nestedatt--pd--prefill_autoscaling"></a>
@@ -172,6 +172,8 @@ Required:
 
 Optional:
 
+- `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`, `CAPACITY_CLASS_PREEMPTIBLE`. `CAPACITY_CLASS_ON_DEMAND` is deprecated; use `CAPACITY_CLASS_PREEMPTIBLE`.
+- `claims` (List of String) Capacity claim UUIDs for reserved capacity, in preference order. At most 12 unique IDs. When capacity classes are specified, they must include `CAPACITY_CLASS_RESERVED`. Omit to use any available reserved capacity.
 - `concurrency` (Number) Concurrency per prefill instance target (≥1).
 
 
