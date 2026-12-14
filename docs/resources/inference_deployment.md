@@ -46,7 +46,7 @@ resource "coreweave_inference_deployment" "example" {
     min              = 1
     max              = 4
     priority         = 100
-    capacity_classes = ["CAPACITY_CLASS_RESERVED", "CAPACITY_CLASS_ON_DEMAND"]
+    capacity_classes = ["CAPACITY_CLASS_RESERVED", "CAPACITY_CLASS_PREEMPTIBLE"]
     concurrency      = 16
   }
 
@@ -102,7 +102,7 @@ Required:
 
 Optional:
 
-- `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`.
+- `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`, `CAPACITY_CLASS_PREEMPTIBLE`. `CAPACITY_CLASS_ON_DEMAND` is deprecated; use `CAPACITY_CLASS_PREEMPTIBLE`.
 - `concurrency` (Number) Concurrency per instance target (≥1). Controls latency vs throughput tradeoffs.
 - `priority` (Number) Priority for cross-deployment scaling, from 1 to 100. Omit or set to 0 to leave unset. Higher values win when there is contention.
 

@@ -12,8 +12,8 @@ require (
 	buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20261118230740-0a7e8bf540a1.2
 	buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261216221248-4a0958da489c.1
 	buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261216221248-4a0958da489c.2
-	buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.0.2-20261016211223-a1f4fb425137.1
-	buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261016211223-a1f4fb425137.2
+	buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.2.0-20261207233819-b7ebc972485e.1
+	buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261207233819-b7ebc972485e.2
 	buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.0.2-20261021202238-84a5f410acc9.1
 	buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261021202238-84a5f410acc9.2
 	buf.build/gen/go/coreweave/sandbox/connectrpc/go/v2 v2.0.1-20261015202918-7074ae5be483.1
