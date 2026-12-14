@@ -4,11 +4,6 @@ variable "coreweave_api_token" {
   description = "CoreWeave API token in the form `CW-SECRET-[secret]`. Can also be set via the COREWEAVE_API_TOKEN environment variable."
 }
 
-variable "coreweave_org_id" {
-  type        = string
-  description = "CoreWeave organization targeted by resource operations."
-}
-
 variable "service_account_id" {
   type        = string
   description = "UID of the CoreWeave service account used for authentication."
@@ -29,8 +24,7 @@ provider "coreweave" {
 }
 
 provider "coreweave" {
-  alias  = "service_account"
-  org_id = var.coreweave_org_id
+  alias = "service_account"
 
   authentication = {
     service_account_uid = {

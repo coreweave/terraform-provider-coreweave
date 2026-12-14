@@ -24,6 +24,7 @@ import (
 )
 
 const (
+	apiTokenAttributeName          = "token"
 	testOIDCAssertion              = "e30.e30.c2lnbmF0dXJl"
 	authenticationAttributeName    = "authentication"
 	serviceAccountUIDAttributeName = "service_account_uid"
@@ -90,10 +91,9 @@ func TestBuildClientUsesExplicitServiceAccountAuthentication(t *testing.T) {
 	t.Setenv(provider.CoreweaveApiEndpointEnvVar, server.URL)
 
 	client, err := provider.BuildClient(t.Context(), provider.CoreweaveProviderModel{
-		OrgID:       types.StringValue("resource-org"),
 		Endpoint:    types.StringValue(server.URL),
 		S3Endpoint:  types.StringValue("https://objects.example.test"),
-		HTTPTimeout: types.StringValue("30s"),
+		HTTPTimeout: types.StringNull(),
 		Authentication: &provider.AuthenticationProviderModel{
 			ServiceAccountUID: &provider.ServiceAccountAuthenticationProviderModel{
 				ID:    types.StringValue("service-account-id"),
@@ -106,7 +106,6 @@ func TestBuildClientUsesExplicitServiceAccountAuthentication(t *testing.T) {
 	identity, err := client.GetCallerIdentity(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, "service-account-principal", identity.PrincipalID)
-	assert.Equal(t, "resource-org", client.ResourceOrganizationID())
 
 	request := service.request(t)
 	assert.Equal(t, "service-account-id", request.GetServiceAccountUid())
@@ -118,7 +117,6 @@ func TestBuildClientUsesExplicitServiceAccountAuthentication(t *testing.T) {
 
 func TestBuildClientUsesEnvironmentServiceAccountAuthenticationAndTokenFile(t *testing.T) {
 	clearProviderEnv(t)
-	t.Setenv(provider.CoreweaveOrgIDEnvVar, "resource-org-env")
 	t.Setenv(provider.CoreweaveServiceAccountIDEnvVar, "service-account-env")
 	t.Setenv(provider.CoreweaveServiceAccountOrgIDEnvVar, "principal-org-env")
 	tokenFile := filepath.Join(t.TempDir(), "assertion.jwt")
@@ -133,7 +131,7 @@ func TestBuildClientUsesEnvironmentServiceAccountAuthenticationAndTokenFile(t *t
 	client, err := provider.BuildClient(t.Context(), provider.CoreweaveProviderModel{
 		Endpoint:    types.StringValue(server.URL),
 		S3Endpoint:  types.StringValue("https://objects.example.test"),
-		HTTPTimeout: types.StringValue("30s"),
+		HTTPTimeout: types.StringNull(),
 	}, "1.14.0", "test")
 	require.NoError(t, err)
 
@@ -143,7 +141,6 @@ func TestBuildClientUsesEnvironmentServiceAccountAuthenticationAndTokenFile(t *t
 	assert.Equal(t, "service-account-env", request.GetServiceAccountUid())
 	assert.Equal(t, "principal-org-env", request.GetOrgUid())
 	assert.Equal(t, testOIDCAssertion, request.GetOidcToken())
-	assert.Equal(t, "resource-org-env", client.ResourceOrganizationID())
 }
 
 func TestBuildClientUsesEnvironmentServiceAccountAuthenticationAndTokenCommand(t *testing.T) {
@@ -237,7 +234,7 @@ func TestProviderRejectsStaticTokenWithServiceAccountAuthentication(t *testing.T
 	serviceAccountType := serviceAccountAuthenticationType(providerType)
 	authenticationType := providerAuthenticationType(providerType)
 	config := providerDynamicConfig(t, providerType, map[string]tftypes.Value{
-		"token": tftypes.NewValue(tftypes.String, "static-token"),
+		apiTokenAttributeName: tftypes.NewValue(tftypes.String, "static-token"),
 		authenticationAttributeName: tftypes.NewValue(authenticationType, map[string]tftypes.Value{
 			serviceAccountUIDAttributeName: tftypes.NewValue(serviceAccountType, map[string]tftypes.Value{
 				"id":         tftypes.NewValue(tftypes.String, "service-account-id"),
@@ -322,4 +319,39 @@ func providerDynamicConfig(t *testing.T, providerType tftypes.Object, overrides 
 	config, err := tfprotov6.NewDynamicValue(providerType, tftypes.NewValue(providerType, attributes))
 	require.NoError(t, err)
 	return config
+}
+
+func TestProviderConfigureAllowsEnvironmentTokenToOverrideUnknownToken(t *testing.T) {
+	clearProviderEnv(t)
+	t.Setenv(provider.CoreweaveApiTokenEnvVar, "environment-token")
+	server, providerType := newProviderProtocolServer(t)
+	config := providerDynamicConfig(t, providerType, map[string]tftypes.Value{
+		apiTokenAttributeName: tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+	})
+	response, err := server.ConfigureProvider(t.Context(), &tfprotov6.ConfigureProviderRequest{Config: &config})
+	require.NoError(t, err)
+	require.Empty(t, response.Diagnostics)
+}
+
+func TestProviderConfigureRejectsUnknownTokenWithoutUsableOverride(t *testing.T) {
+	for _, environmentToken := range []string{"", "   "} {
+		t.Run(environmentToken, func(t *testing.T) {
+			clearProviderEnv(t)
+			t.Setenv(provider.CoreweaveApiTokenEnvVar, environmentToken)
+			server, providerType := newProviderProtocolServer(t)
+			config := providerDynamicConfig(t, providerType, map[string]tftypes.Value{
+				apiTokenAttributeName: tftypes.NewValue(tftypes.String, tftypes.UnknownValue),
+			})
+			response, err := server.ConfigureProvider(t.Context(), &tfprotov6.ConfigureProviderRequest{Config: &config})
+			require.NoError(t, err)
+			require.NotEmpty(t, response.Diagnostics)
+			assert.Equal(t, "Unknown API token", response.Diagnostics[0].Summary)
+		})
+	}
+}
+
+func TestProviderSchemaOmitsUnusedResourceOrganization(t *testing.T) {
+	_, providerType := newProviderProtocolServer(t)
+	assert.NotContains(t, providerType.AttributeTypes, "org_id")
+	assert.Contains(t, serviceAccountAuthenticationType(providerType).AttributeTypes, "org_id")
 }

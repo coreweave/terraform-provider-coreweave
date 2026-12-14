@@ -21,7 +21,6 @@ func clearProviderEnv(t *testing.T) {
 		provider.CoreweaveApiEndpointEnvVar,
 		provider.CoreWeaveS3EndpointEnvVar,
 		provider.CoreweaveHTTPTimeoutEnvVar,
-		provider.CoreweaveOrgIDEnvVar,
 		provider.CoreweaveServiceAccountIDEnvVar,
 		provider.CoreweaveServiceAccountOrgIDEnvVar,
 		provider.CoreweaveServiceAccountTokenFileEnvVar,

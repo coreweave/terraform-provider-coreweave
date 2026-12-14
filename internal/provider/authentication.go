@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/coreweave/terraform-provider-coreweave/internal/auth"
@@ -18,7 +17,6 @@ import (
 )
 
 const (
-	CoreweaveOrgIDEnvVar                   = "COREWEAVE_ORG_ID"
 	CoreweaveServiceAccountIDEnvVar        = "COREWEAVE_SERVICE_ACCOUNT_ID"
 	CoreweaveServiceAccountOrgIDEnvVar     = "COREWEAVE_SERVICE_ACCOUNT_ORG_ID"
 	CoreweaveServiceAccountTokenFileEnvVar = "COREWEAVE_SERVICE_ACCOUNT_TOKEN_FILE" //nolint:gosec
@@ -40,7 +38,7 @@ type ServiceAccountAuthenticationProviderModel struct {
 func authenticationSchema() schema.Attribute {
 	return schema.SingleNestedAttribute{
 		Optional:            true,
-		MarkdownDescription: "Authentication settings. Configure `service_account_uid` to exchange an external OIDC assertion for short-lived CoreWeave credentials.",
+		MarkdownDescription: "Authentication settings. Configure `service_account_uid` to exchange an external OIDC assertion for short-lived CoreWeave credentials. Credential acquisition has a separate two-minute timeout.",
 		Attributes: map[string]schema.Attribute{
 			"service_account_uid": schema.SingleNestedAttribute{
 				Optional:            true,
@@ -52,7 +50,7 @@ func authenticationSchema() schema.Attribute {
 					},
 					orgIDAttributeName: schema.StringAttribute{
 						Optional:            true,
-						MarkdownDescription: fmt.Sprintf("The organization that owns the authenticating service account. Defaults to `%s` when omitted and is independent from the provider's target `org_id`.", CoreweaveServiceAccountOrgIDEnvVar),
+						MarkdownDescription: fmt.Sprintf("The organization that owns the authenticating service account. Defaults to `%s` when omitted.", CoreweaveServiceAccountOrgIDEnvVar),
 					},
 					"token_file": schema.StringAttribute{
 						Optional:            true,
@@ -119,24 +117,6 @@ func staticTokenConfigured(token types.String) bool {
 
 func checkAuthenticationKnown(ctx context.Context, config tfsdk.Config) diag.Diagnostics {
 	var diagnostics diag.Diagnostics
-	checks := []struct {
-		path  path.Path
-		title string
-	}{
-		{path.Root(orgIDAttributeName), "Unknown organization ID"},
-		{path.Root("token"), "Unknown API token"},
-	}
-	for _, check := range checks {
-		var value types.String
-		diagnostics.Append(config.GetAttribute(ctx, check.path, &value)...)
-		if diagnostics.HasError() {
-			return diagnostics
-		}
-		if value.IsUnknown() {
-			diagnostics.AddAttributeError(check.path, check.title, unknownProviderValueDetail(check.path.String()))
-			return diagnostics
-		}
-	}
 
 	authenticationPath := path.Root("authentication")
 	var authentication types.Object
@@ -149,7 +129,7 @@ func checkAuthenticationKnown(ctx context.Context, config tfsdk.Config) diag.Dia
 		return diagnostics
 	}
 	if authentication.IsNull() {
-		return diagnostics
+		return checkStaticTokenKnown(ctx, config, true)
 	}
 
 	serviceAccountPath := authenticationPath.AtName("service_account_uid")
@@ -163,6 +143,11 @@ func checkAuthenticationKnown(ctx context.Context, config tfsdk.Config) diag.Dia
 		return diagnostics
 	}
 	if serviceAccount.IsNull() {
+		return checkStaticTokenKnown(ctx, config, true)
+	}
+
+	diagnostics.Append(checkStaticTokenKnown(ctx, config, false)...)
+	if diagnostics.HasError() {
 		return diagnostics
 	}
 
@@ -186,17 +171,23 @@ func unknownProviderValueDetail(attribute string) string {
 	return fmt.Sprintf("%s must be known while configuring the provider, so it cannot depend on a resource created by the same Terraform configuration.", attribute)
 }
 
-func resolveResourceOrganizationID(model CoreweaveProviderModel) string {
-	if value := knownString(model.OrgID); value != "" {
-		return value
+func checkStaticTokenKnown(ctx context.Context, config tfsdk.Config, allowEnvironment bool) diag.Diagnostics {
+	var diagnostics diag.Diagnostics
+	if allowEnvironment && environmentString(CoreweaveApiTokenEnvVar) != "" {
+		return diagnostics
 	}
-	return environmentString(CoreweaveOrgIDEnvVar)
+	tokenPath := path.Root("token")
+	var token types.String
+	diagnostics.Append(config.GetAttribute(ctx, tokenPath, &token)...)
+	if !diagnostics.HasError() && token.IsUnknown() {
+		diagnostics.AddAttributeError(tokenPath, "Unknown API token", unknownProviderValueDetail(tokenPath.String()))
+	}
+	return diagnostics
 }
 
 func resolveAccessTokenSource(
 	model CoreweaveProviderModel,
 	endpoint string,
-	httpTimeout time.Duration,
 ) (coreweave.AccessTokenSource, error) {
 	explicitServiceAccount := model.Authentication != nil && model.Authentication.ServiceAccountUID != nil
 	if explicitServiceAccount && staticTokenConfigured(model.Token) {
@@ -204,7 +195,7 @@ func resolveAccessTokenSource(
 	}
 
 	if explicitServiceAccount {
-		return newServiceAccountTokenSource(*model.Authentication.ServiceAccountUID, endpoint, httpTimeout)
+		return newServiceAccountTokenSource(*model.Authentication.ServiceAccountUID, endpoint)
 	}
 
 	token := knownString(model.Token)
@@ -216,7 +207,7 @@ func resolveAccessTokenSource(
 	}
 
 	if serviceAccountEnvironmentConfigured() {
-		return newServiceAccountTokenSource(ServiceAccountAuthenticationProviderModel{}, endpoint, httpTimeout)
+		return newServiceAccountTokenSource(ServiceAccountAuthenticationProviderModel{}, endpoint)
 	}
 
 	return nil, fmt.Errorf("token is required when service-account authentication is not configured")
@@ -225,7 +216,6 @@ func resolveAccessTokenSource(
 func newServiceAccountTokenSource(
 	model ServiceAccountAuthenticationProviderModel,
 	endpoint string,
-	httpTimeout time.Duration,
 ) (coreweave.AccessTokenSource, error) {
 	serviceAccountID := explicitOrEnvironment(knownString(model.ID), CoreweaveServiceAccountIDEnvVar)
 	serviceAccountOrgID := explicitOrEnvironment(knownString(model.OrgID), CoreweaveServiceAccountOrgIDEnvVar)
@@ -255,7 +245,6 @@ func newServiceAccountTokenSource(
 		return nil, fmt.Errorf("invalid service-account authentication configuration: %s", strings.Join(problems, "; "))
 	}
 
-	exchangeTimeout := httpTimeout * 3 / 4
 	return auth.NewWorkloadIdentityTokenSource(auth.WorkloadIdentityConfig{
 		Endpoint:            endpoint,
 		ServiceAccountID:    serviceAccountID,
@@ -263,7 +252,6 @@ func newServiceAccountTokenSource(
 		TokenFile:           tokenFile,
 		TokenCommand:        tokenCmd,
 		TokenSource:         tokenSource,
-		ExchangeTimeout:     exchangeTimeout,
 	})
 }
 
