@@ -480,6 +480,7 @@ func TestInferenceDeployment_ToUpdateRequest_Fields(t *testing.T) {
 			Max:             types.Int64Value(8),
 			Priority:        types.Int64Value(100),
 			CapacityClasses: ccList,
+			Claims:          types.ListValueMust(types.StringType, []attr.Value{types.StringValue(testClaimID)}),
 			Concurrency:     types.Int64Value(4),
 		},
 		Traffic: &inference.TrafficModel{
@@ -527,6 +528,16 @@ func TestInferenceDeployment_ToUpdateRequest_Fields(t *testing.T) {
 	}
 	if req.Autoscaling.Concurrency != 4 {
 		t.Errorf("Autoscaling.Concurrency: expected 4, got %d", req.Autoscaling.Concurrency)
+	}
+	if got := req.Autoscaling.GetClaims(); len(got) != 1 || got[0] != testClaimID {
+		t.Fatalf("claims = %v", got)
+	}
+	var imported inference.InferenceDeploymentResourceModel
+	if diags := inference.SetFromDeployment(&imported, &inferencev1.Deployment{Spec: &inferencev1.DeploymentSpec{Autoscaling: req.Autoscaling}}, false); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if !imported.Autoscaling.Claims.Equal(m.Autoscaling.Claims) {
+		t.Fatalf("claims did not round trip: %v", imported.Autoscaling.Claims)
 	}
 	if len(req.Autoscaling.CapacityClasses) != 1 {
 		t.Fatalf("Autoscaling.CapacityClasses: expected 1 element, got %d", len(req.Autoscaling.CapacityClasses))

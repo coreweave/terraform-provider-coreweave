@@ -202,6 +202,7 @@ type DeploymentModelConfig struct {
 }
 
 type AutoscalingModel struct {
+	Claims          types.List  `tfsdk:"claims"`
 	Min             types.Int64 `tfsdk:"min"`
 	Max             types.Int64 `tfsdk:"max"`
 	Priority        types.Int64 `tfsdk:"priority"`
@@ -454,6 +455,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 							int64validator.Between(0, 100),
 						},
 					},
+					"claims": capacityClaimsAttribute(),
 					"capacity_classes": schema.ListAttribute{
 						ElementType:         types.StringType,
 						Optional:            true,
@@ -980,6 +982,9 @@ func buildDeploymentFields(ctx context.Context, m *InferenceDeploymentResourceMo
 		}
 		f.Autoscaling.CapacityClasses = protoClasses
 	}
+	if !m.Autoscaling.Claims.IsNull() && !m.Autoscaling.Claims.IsUnknown() {
+		diagnostics.Append(m.Autoscaling.Claims.ElementsAs(ctx, &f.Autoscaling.Claims, false)...)
+	}
 	f.PD = pdToProto(m.PD)
 	return f, diagnostics
 }
@@ -1202,6 +1207,9 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 
 	// autoscaling
 	if as := spec.GetAutoscaling(); as != nil {
+		claims, diags := stringListPreservingNull(m.Autoscaling.Claims, as.GetClaims())
+		diagnostics.Append(diags...)
+		m.Autoscaling.Claims = claims
 		m.Autoscaling.Min = types.Int64Value(int64(as.GetMin()))
 		m.Autoscaling.Max = types.Int64Value(int64(as.GetMax()))
 
