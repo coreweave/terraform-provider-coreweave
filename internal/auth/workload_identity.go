@@ -32,13 +32,17 @@ type WorkloadIdentityConfig struct {
 // WorkloadIdentityTokenSource adapts the reusable authentication client to the
 // token source consumed by the CoreWeave API client.
 type WorkloadIdentityTokenSource struct {
-	provider      *serviceaccount.Provider
-	cacheIdentity string
+	provider           *serviceaccount.Provider
+	cacheIdentity      string
+	acquisitionTimeout time.Duration
 }
 
 // NewWorkloadIdentityTokenSource constructs a lazy, refreshable token source.
 // No network request is made until Token is first called.
 func NewWorkloadIdentityTokenSource(config WorkloadIdentityConfig) (*WorkloadIdentityTokenSource, error) {
+	if config.ExchangeTimeout == 0 {
+		config.ExchangeTimeout = 2 * time.Minute
+	}
 	options := serviceaccount.Options{
 		Endpoint:          config.Endpoint,
 		ServiceAccountID:  config.ServiceAccountID,
@@ -63,8 +67,9 @@ func NewWorkloadIdentityTokenSource(config WorkloadIdentityConfig) (*WorkloadIde
 
 	identity := sha256.Sum256([]byte(config.ServiceAccountOrgID + "\x00" + config.ServiceAccountID))
 	return &WorkloadIdentityTokenSource{
-		provider:      provider,
-		cacheIdentity: fmt.Sprintf("workload-identity:%x", identity),
+		provider:           provider,
+		acquisitionTimeout: config.ExchangeTimeout,
+		cacheIdentity:      fmt.Sprintf("workload-identity:%x", identity),
 	}, nil
 }
 
@@ -78,6 +83,8 @@ func NewEnvironmentOIDCTokenSource(name string) OIDCTokenSource {
 
 // Token returns a cached CoreWeave credential or performs a shared exchange.
 func (s *WorkloadIdentityTokenSource) Token(ctx context.Context) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, s.acquisitionTimeout)
+	defer cancel()
 	credential, err := s.provider.Retrieve(ctx)
 	if err != nil {
 		return "", err

@@ -343,3 +343,21 @@ func TestHandleAPIErrorPreservesContext(t *testing.T) {
 	}
 	require.Contains(t, combined, "refresh the resource")
 }
+
+func TestClientStartsAPITimeoutAfterTokenAcquisition(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"principal":{"uid":"principal","orgUid":"org"}}`))
+	}))
+	t.Cleanup(server.Close)
+	source := accessTokenSourceFunc(func(ctx context.Context) (string, error) {
+		_, hasDeadline := ctx.Deadline()
+		require.False(t, hasDeadline, "API attempt timeout must not bound credential acquisition")
+		return "short-lived-token", nil
+	})
+	client, err := coreweave.NewClient(server.URL, "https://objects.example.test", 10*time.Second, source, "test")
+	require.NoError(t, err)
+	_, err = client.GetCallerIdentity(t.Context())
+	require.NoError(t, err)
+}
