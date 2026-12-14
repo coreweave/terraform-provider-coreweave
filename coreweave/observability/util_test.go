@@ -136,6 +136,8 @@ func (c credentialTimestampCheck) CheckState(ctx context.Context, _ statecheck.C
 }
 
 func captureCredentialsUpdatedAt(t *testing.T, slug string, out *time.Time) statecheck.StateCheck {
+	t.Helper()
+
 	return credentialTimestampCheck{t: t, slug: slug, check: func(value time.Time) error {
 		*out = value
 		return nil
@@ -143,6 +145,8 @@ func captureCredentialsUpdatedAt(t *testing.T, slug string, out *time.Time) stat
 }
 
 func expectCredentialsUpdatedAt(t *testing.T, slug string, before *time.Time, rotated bool) statecheck.StateCheck {
+	t.Helper()
+
 	return credentialTimestampCheck{t: t, slug: slug, check: func(after time.Time) error {
 		if rotated && !after.After(*before) {
 			return fmt.Errorf("endpoint %q credentials_updated_at is %s, expected it to advance from %s", slug, after, *before)
