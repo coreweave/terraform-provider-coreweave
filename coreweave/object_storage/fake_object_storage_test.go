@@ -39,6 +39,21 @@ const (
 	opGetBucketVersioning = "GetBucketVersioning"
 )
 
+// implementedS3Operations lists the S3 operations fakeObjectStorage serves.
+var implementedS3Operations = map[string]bool{
+	opListBuckets:         true,
+	opCreateBucket:        true,
+	opHeadBucket:          true,
+	opDeleteBucket:        true,
+	opGetBucketLocation:   true,
+	opGetBucketTagging:    true,
+	opPutBucketPolicy:     true,
+	opGetBucketPolicy:     true,
+	opDeleteBucketPolicy:  true,
+	opPutBucketVersioning: true,
+	opGetBucketVersioning: true,
+}
+
 // S3 subresource query keys that select a bucket subresource.
 const (
 	queryLocation   = "location"
@@ -52,9 +67,10 @@ const (
 // credentials and a stateful subset of the S3 API on one URL, and records
 // every S3 request it receives.
 //
-// It implements only the S3 operations listed above. Any other request fails
-// with 501 Not Implemented and names the request, so a test that needs a new
-// operation fails clearly until the operation is added here.
+// It implements only the operations in implementedS3Operations. Any other
+// request fails with 501 Not Implemented and names the request, even for a
+// missing bucket, so a test that needs a new operation fails clearly until the
+// operation is added here.
 type fakeObjectStorage struct {
 	cwobjectv1connect.UnimplementedCWObjectHandler
 
@@ -189,8 +205,8 @@ func (f *fakeObjectStorage) serveS3(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bucket := strings.Trim(r.URL.Path, "/")
-	request := &fakeS3Request{Operation: s3Operation(r, bucket), Bucket: bucket, Body: string(body)}
+	bucket, key, _ := strings.Cut(strings.Trim(r.URL.Path, "/"), "/")
+	request := &fakeS3Request{Operation: s3Operation(r, bucket, key), Bucket: bucket, Body: string(body)}
 
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -210,6 +226,14 @@ func (f *fakeObjectStorage) serveS3(w http.ResponseWriter, r *http.Request) {
 
 // handle applies request to the stored state. The caller holds f.mu.
 func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, request *fakeS3Request) {
+	// Reject unsupported operations before any state check, so a missing
+	// bucket can't turn an unimplemented read into a NoSuchBucket that the
+	// provider would accept as remote deletion.
+	if !implementedS3Operations[request.Operation] {
+		writeNotImplemented(w, r)
+		return
+	}
+
 	if request.Operation == opListBuckets {
 		f.writeListBuckets(w)
 		return
@@ -275,8 +299,12 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 		writeXML(w, fmt.Sprintf(`<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">%s</VersioningConfiguration>`, status))
 
 	default:
-		http.Error(w, fmt.Sprintf("fake S3 does not implement %s %s", r.Method, r.URL.RequestURI()), http.StatusNotImplemented)
+		writeNotImplemented(w, r)
 	}
+}
+
+func writeNotImplemented(w http.ResponseWriter, r *http.Request) {
+	http.Error(w, fmt.Sprintf("fake S3 does not implement %s %s", r.Method, r.URL.RequestURI()), http.StatusNotImplemented)
 }
 
 // writeListBuckets lists every stored bucket. The caller holds f.mu.
@@ -290,9 +318,14 @@ func (f *fakeObjectStorage) writeListBuckets(w http.ResponseWriter) {
 }
 
 // s3Operation names the S3 operation a request performs, or describes the
-// request when the fake doesn't implement it.
-func s3Operation(r *http.Request, bucket string) string {
+// request when the fake doesn't implement it. Object requests, which name a
+// key after the bucket, are never implemented.
+func s3Operation(r *http.Request, bucket, key string) string {
 	query := r.URL.Query()
+
+	if key != "" {
+		return r.Method + " " + r.URL.RequestURI()
+	}
 
 	if bucket == "" {
 		if r.Method == http.MethodGet {
@@ -365,4 +398,41 @@ type statusRecorder struct {
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
+}
+
+func TestFakeObjectStorageRejectsUnsupportedOperationsFirst(t *testing.T) {
+	fake := newFakeObjectStorage(t, "US-EAST-04A")
+
+	for path, want := range map[string]int{
+		// An unsupported operation must not look like a missing bucket.
+		"/missing-bucket?inventory&id=x": http.StatusNotImplemented,
+		// A supported operation on a missing bucket reports NoSuchBucket.
+		"/missing-bucket?policy": http.StatusNotFound,
+	} {
+		response, err := http.Get(fake.URL + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != want {
+			t.Errorf("GET %s status = %d, want %d", path, response.StatusCode, want)
+		}
+	}
+
+	// An object write must not create a bucket named after the object path.
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPut, fake.URL+"/bucket/key", strings.NewReader("data"))
+	if err != nil {
+		t.Fatalf("build object PUT: %v", err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("PUT /bucket/key: %v", err)
+	}
+	_ = response.Body.Close()
+	if response.StatusCode != http.StatusNotImplemented {
+		t.Errorf("PUT /bucket/key status = %d, want %d", response.StatusCode, http.StatusNotImplemented)
+	}
+	if got := fake.count(opCreateBucket); got != 0 {
+		t.Errorf("CreateBucket requests = %d after an object write, want 0", got)
+	}
 }
