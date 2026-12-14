@@ -1,20 +1,6 @@
 ---
-# Manual observability acceptance runs against a dedicated organization.
-#
-# Ordinary PRs never select QA suites (see .github/acceptance-tests/README.md);
-# acceptance runs only on the release-please PR, which is after merge. This
-# workflow is how a suite gets exercised against code that is still in review.
-#
-# It deliberately does not reuse acceptance-test.yaml. That workflow's freshness
-# guard requires a pull_request event and rejects every other event, a property
-# its tests pin; dispatching through it would mean weakening that.
-#
-# observability uses the shared COREWEAVE_API_TOKEN, like every suite except
-# object_storage.
-#
-# Note this shares the QA environment with release acceptance, so a dispatched
-# branch can read that environment's other secrets. Dispatch already requires
-# write access, which is the control being relied on.
+# Dispatch-only QA acceptance. The QA environment's deployment branch policy
+# applies to the selected ref. Use ./acceptance_tests for local observability QA.
 name: Acceptance (manual)
 
 'on':
@@ -31,6 +17,7 @@ name: Acceptance (manual)
           - networking
           - object_storage
           - inference
+          - iam
           - container_registry
       run:
         description: 'go test -run filter (optional; omit to run the whole suite)'
@@ -46,15 +33,14 @@ concurrency:
 
 jobs:
   acceptance:
-    runs-on: cw
-    container: ghcr.io/coreweave/github-actions-images/github-base-runner:1.21.0
+    runs-on: cw-static-pub-x64-4c
     environment: QA
     permissions:
       contents: read
-      packages: read
     env:
-      COREWEAVE_API_ENDPOINT: ${{ inputs.suite == 'object_storage' && secrets.COREWEAVE_OBJS_API_ENDPOINT || vars.COREWEAVE_API_ENDPOINT }}
-      COREWEAVE_API_TOKEN: ${{ inputs.suite == 'object_storage' && secrets.COREWEAVE_OBJS_API_TOKEN || secrets.COREWEAVE_API_TOKEN }}
+      COREWEAVE_API_ENDPOINT: ${{ vars.COREWEAVE_API_ENDPOINT }}
+      COREWEAVE_API_TOKEN: ${{ secrets.COREWEAVE_API_TOKEN }}
+      COREWEAVE_S3_ENDPOINT: ${{ inputs.suite == 'object_storage' && 'https://cwobject-staging.com' || '' }}
       TEST_ACC_SWEEP_ZONE: ${{ inputs.suite == 'object_storage' && 'US-EAST-04A' || inputs.suite == 'inference' && 'RNO2A' || 'US-LAB-01A' }}
       TEST_ACC_SWEEP_TIMEOUT: ${{ inputs.suite == 'inference' && '105m' || '45m' }}
       COREWEAVE_CONTAINER_REGISTRY_TEST_ZONE: ${{ inputs.suite == 'container_registry' && 'US-LAB-01A' || '' }}
