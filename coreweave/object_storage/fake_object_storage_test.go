@@ -205,7 +205,9 @@ func (f *fakeObjectStorage) serveS3(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	bucket, key, _ := strings.Cut(strings.Trim(r.URL.Path, "/"), "/")
+	// Trim only the leading slash, so an object key made of slashes stays a
+	// key. "/bucket" and "/bucket/" both address the bucket.
+	bucket, key, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	request := &fakeS3Request{Operation: s3Operation(r, bucket, key), Bucket: bucket, Body: string(body)}
 
 	f.mu.Lock()
@@ -240,6 +242,12 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 	}
 
 	if request.Operation == opCreateBucket {
+		// As S3 does outside us-east-1, reject a second create and keep the
+		// stored bucket, so a repeated create can't reset its state.
+		if _, exists := f.buckets[request.Bucket]; exists {
+			writeS3Error(w, r, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it")
+			return
+		}
 		f.buckets[request.Bucket] = &fakeS3Bucket{}
 		w.Header().Set("Location", "/"+request.Bucket)
 		w.WriteHeader(http.StatusOK)
@@ -435,4 +443,49 @@ func TestFakeObjectStorageRejectsUnsupportedOperationsFirst(t *testing.T) {
 	if got := fake.count(opCreateBucket); got != 0 {
 		t.Errorf("CreateBucket requests = %d after an object write, want 0", got)
 	}
+
+	// An object key made only of a slash is still an object write.
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket/%2F", "data"); got != http.StatusNotImplemented {
+		t.Errorf("PUT /bucket/%%2F status = %d, want %d", got, http.StatusNotImplemented)
+	}
+	if got := fake.count(opCreateBucket); got != 0 {
+		t.Errorf("CreateBucket requests = %d after a slash-only object write, want 0", got)
+	}
+}
+
+func TestFakeObjectStorageRejectsDuplicateBucketCreation(t *testing.T) {
+	fake := newFakeObjectStorage(t, "US-EAST-04A")
+
+	// A trailing slash still addresses the bucket.
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket/", ""); got != http.StatusOK {
+		t.Fatalf("first CreateBucket status = %d, want %d", got, http.StatusOK)
+	}
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?policy", `{"Version":"2012-10-17"}`); got != http.StatusNoContent {
+		t.Fatalf("PutBucketPolicy status = %d, want %d", got, http.StatusNoContent)
+	}
+
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket", ""); got != http.StatusConflict {
+		t.Errorf("second CreateBucket status = %d, want %d", got, http.StatusConflict)
+	}
+	// The rejected create must leave the stored policy in place.
+	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?policy", ""); got != http.StatusOK {
+		t.Errorf("GetBucketPolicy status after a duplicate create = %d, want %d", got, http.StatusOK)
+	}
+}
+
+// fakeS3Status sends one unsigned request to the fake and returns its status.
+func fakeS3Status(t *testing.T, fake *fakeObjectStorage, method, path, body string) int {
+	t.Helper()
+
+	request, err := http.NewRequestWithContext(t.Context(), method, fake.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatalf("build %s %s: %v", method, path, err)
+	}
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("%s %s: %v", method, path, err)
+	}
+	_ = response.Body.Close()
+
+	return response.StatusCode
 }
