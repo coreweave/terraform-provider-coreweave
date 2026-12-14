@@ -8,10 +8,13 @@ import (
 
 	inferencev1 "buf.build/gen/go/coreweave/inference/protocolbuffers/go/coreweave/inference/v1alpha1"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
+	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
+	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
 	"github.com/hashicorp/terraform-plugin-framework/datasource/schema"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 )
 
@@ -27,6 +30,7 @@ type InferenceDeploymentParametersDataSource struct {
 
 // InferenceDeploymentParametersDataSourceModel describes the data source data model.
 type InferenceDeploymentParametersDataSourceModel struct {
+	GatewayIDsFilter     types.Set `tfsdk:"gateway_ids_filter"`
 	GatewayIds           types.Set `tfsdk:"gateway_ids"`
 	RuntimeVersions      types.Map `tfsdk:"runtime_versions"`
 	RuntimeConfigOptions types.Map `tfsdk:"runtime_config_options"`
@@ -70,6 +74,7 @@ func (d *InferenceDeploymentParametersDataSource) Schema(_ context.Context, _ da
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Retrieve available parameter values for [CoreWeave Managed Inference deployments](https://docs.coreweave.com/products/inference/getting-started).",
 		Attributes: map[string]schema.Attribute{
+			"gateway_ids_filter": schema.SetAttribute{Optional: true, ElementType: types.StringType, MarkdownDescription: "Optional gateway UUIDs to scope discovery. Returned instance types are valid across every selected gateway. Omit or use an empty set to discover across all organization gateways.", Validators: []validator.Set{setvalidator.ValueStringsAre(stringvalidator.RegexMatches(claimUUIDPattern, "must be a UUID"))}},
 			"gateway_ids": schema.SetAttribute{
 				Computed:            true,
 				ElementType:         types.StringType,
@@ -177,16 +182,26 @@ func (d *InferenceDeploymentParametersDataSource) Configure(_ context.Context, r
 	d.client = client.Inference
 }
 
-func (d *InferenceDeploymentParametersDataSource) Read(ctx context.Context, _ datasource.ReadRequest, resp *datasource.ReadResponse) {
-	paramsResp, err := d.client.GetDeploymentParameters(ctx, &inferencev1.GetDeploymentParametersRequest{})
+func (d *InferenceDeploymentParametersDataSource) Read(ctx context.Context, req datasource.ReadRequest, resp *datasource.ReadResponse) {
+	var data InferenceDeploymentParametersDataSourceModel
+	resp.Diagnostics.Append(req.Config.Get(ctx, &data)...)
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	var gatewayIDs []string
+	if !data.GatewayIDsFilter.IsNull() {
+		resp.Diagnostics.Append(data.GatewayIDsFilter.ElementsAs(ctx, &gatewayIDs, false)...)
+	}
+	if resp.Diagnostics.HasError() {
+		return
+	}
+	paramsResp, err := d.client.GetDeploymentParameters(ctx, &inferencev1.GetDeploymentParametersRequest{GatewayIds: gatewayIDs})
 	if err != nil {
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
 	}
 
 	msg := paramsResp
-
-	var data InferenceDeploymentParametersDataSourceModel
 
 	// gateway_ids
 	gwVals := make([]attr.Value, len(msg.GetGatewayIds()))
