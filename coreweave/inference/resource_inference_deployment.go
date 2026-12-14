@@ -246,12 +246,14 @@ type ConditionModel struct {
 // InferenceDeploymentResourceModel is the top-level Terraform state model.
 type InferenceDeploymentResourceModel struct {
 	// Computed
-	ID             types.String `tfsdk:"id"`
-	OrganizationID types.String `tfsdk:"organization_id"`
-	Status         types.String `tfsdk:"status"`
-	CreatedAt      types.String `tfsdk:"created_at"`
-	UpdatedAt      types.String `tfsdk:"updated_at"`
-	Conditions     types.List   `tfsdk:"conditions"`
+	SpecRevision    types.Int64  `tfsdk:"spec_revision"`
+	RolloutRevision types.Int64  `tfsdk:"rollout_revision"`
+	ID              types.String `tfsdk:"id"`
+	OrganizationID  types.String `tfsdk:"organization_id"`
+	Status          types.String `tfsdk:"status"`
+	CreatedAt       types.String `tfsdk:"created_at"`
+	UpdatedAt       types.String `tfsdk:"updated_at"`
+	Conditions      types.List   `tfsdk:"conditions"`
 	// Required / Optional
 	Name        types.String            `tfsdk:"name"`
 	GatewayIds  types.Set               `tfsdk:"gateway_ids"`
@@ -273,6 +275,8 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Create and manage [CoreWeave Managed Inference](https://docs.coreweave.com/products/inference) deployments. See the [getting started walkthrough](https://docs.coreweave.com/products/inference/getting-started) for the gateway-to-deployment flow.",
 		Attributes: map[string]schema.Attribute{
+			"spec_revision":    schema.Int64Attribute{Computed: true, MarkdownDescription: "Monotonically increasing revision of the semantic deployment specification."},
+			"rollout_revision": schema.Int64Attribute{Computed: true, MarkdownDescription: "Specification revision of the last customer change that permits a workload rollout; starts at one."},
 			"id": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "The unique identifier of the deployment.",
@@ -1172,6 +1176,8 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 	m.OrganizationID = types.StringValue(spec.GetOrganizationId())
 	m.Name = types.StringValue(spec.GetName())
 	m.Disabled = types.BoolValue(spec.GetDisabled())
+	m.SpecRevision = types.Int64Value(status.GetSpecRevision())
+	m.RolloutRevision = types.Int64Value(status.GetRolloutRevision())
 	if h := spec.GetHotLoad(); h != nil {
 		m.HotLoad = &DeploymentHotLoadModel{
 			Bucket: types.StringValue(h.GetBucket()), PathPrefix: types.StringValue(h.GetPathPrefix()),

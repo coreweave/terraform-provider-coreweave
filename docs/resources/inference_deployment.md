@@ -89,6 +89,8 @@ resource "coreweave_inference_deployment" "example" {
 - `created_at` (String) RFC3339 timestamp of when the deployment was created.
 - `id` (String) The unique identifier of the deployment.
 - `organization_id` (String) The organization ID that owns the deployment.
+- `rollout_revision` (Number) Specification revision of the last customer change that permits a workload rollout; starts at one.
+- `spec_revision` (Number) Monotonically increasing revision of the semantic deployment specification.
 - `status` (String) The current status of the deployment. See the [Inference API overview](https://docs.coreweave.com/products/inference/reference/api-overview) for status values. Creation and updates return once resources are applied rather than once the deployment is serving, so the status may not be ready immediately. Poll the API for live readiness.
 - `updated_at` (String) RFC3339 timestamp of when the deployment was last updated.
 
