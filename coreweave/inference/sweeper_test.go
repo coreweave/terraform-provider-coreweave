@@ -11,7 +11,6 @@ import (
 
 	inferencev1 "buf.build/gen/go/coreweave/inference/protocolbuffers/go/coreweave/inference/v1alpha1"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
-	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
@@ -83,10 +82,9 @@ func init() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
 
-			testutil.SetEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+			client, _, err := testutil.NewSweepClient(ctx)
 			if err != nil {
-				return fmt.Errorf("failed to build client: %w", err)
+				return err
 			}
 
 			listResp, err := client.Inference.ListDeployments(ctx, &inferencev1.ListDeploymentsRequest{})
@@ -142,10 +140,9 @@ func init() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
 
-			testutil.SetEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+			client, _, err := testutil.NewSweepClient(ctx)
 			if err != nil {
-				return fmt.Errorf("failed to build client: %w", err)
+				return err
 			}
 
 			listResp, err := client.Inference.ListCapacityClaims(ctx, &inferencev1.ListCapacityClaimsRequest{})
@@ -201,10 +198,9 @@ func init() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
 
-			testutil.SetEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+			client, _, err := testutil.NewSweepClient(ctx)
 			if err != nil {
-				return fmt.Errorf("failed to build client: %w", err)
+				return err
 			}
 
 			listResp, err := client.Inference.ListGateways(ctx, &inferencev1.ListGatewaysRequest{})

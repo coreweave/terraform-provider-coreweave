@@ -16,7 +16,6 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
-	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 )
@@ -37,10 +36,9 @@ func init() {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
 
-			testutil.SetEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+			client, _, err := testutil.NewSweepClient(ctx)
 			if err != nil {
-				return fmt.Errorf("failed to build client: %w", err)
+				return err
 			}
 
 			listResp, err := client.ListBucketInfo(ctx, &cwobjectv1.ListBucketInfoRequest{})
@@ -89,10 +87,9 @@ func init() {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 			defer cancel()
 
-			testutil.SetEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+			client, _, err := testutil.NewSweepClient(ctx)
 			if err != nil {
-				return fmt.Errorf("failed to build client: %w", err)
+				return err
 			}
 
 			listResp, err := client.ListAccessPolicies(ctx, &cwobjectv1.ListAccessPoliciesRequest{})

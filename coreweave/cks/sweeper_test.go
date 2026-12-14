@@ -161,10 +161,9 @@ func newCKSClusterSweeper() *resource.Sweeper {
 			ctx, cancel := context.WithTimeout(context.Background(), cksClusterSweeperTimeout)
 			defer cancel()
 
-			testutil.SetEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+			client, _, err := testutil.NewSweepClient(ctx)
 			if err != nil {
-				return fmt.Errorf("build client: %w", err)
+				return err
 			}
 			config, err := newClusterSweepConfig(client, zone, defaultClusterSweepOptions())
 			if err != nil {
@@ -192,10 +191,9 @@ func newCKSVPCSweeper() *resource.Sweeper {
 			ctx, cancel := context.WithTimeout(context.Background(), cksVPCSweeperTimeout)
 			defer cancel()
 
-			testutil.SetEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+			client, _, err := testutil.NewSweepClient(ctx)
 			if err != nil {
-				return fmt.Errorf("build client: %w", err)
+				return err
 			}
 			config, err := newCKSVPCSweepConfig(client, zone)
 			if err != nil {

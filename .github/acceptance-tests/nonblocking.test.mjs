@@ -54,8 +54,25 @@ test('one suite lock covers the sweep and both independent test jobs', () => {
     assert.doesNotMatch(job(id), /testacc-sweep/);
   }
   assert.match(job('sweep'), /make testacc-sweep/);
-  assert.equal((workflow.match(/make testacc-sweep/g) || []).length, 1);
+  assert.doesNotMatch(workflow.replace(job('sweep'), ''), /make testacc-sweep/);
   assert.match(job('nonblocking'), /make testacc-nonblocking/);
+});
+
+test('the sweep uses the expected organization and principal from the job environment', () => {
+  for (const variable of ['TEST_ACC_SWEEP_ORGANIZATION_ID', 'TEST_ACC_SWEEP_PRINCIPAL_ID']) {
+    assert.ok(job('sweep').includes(`      ${variable}: \${{ vars.${variable} }}\n`), variable);
+  }
+});
+
+test('object storage sweeps only buckets in the replacement zone after its regular sweep', () => {
+  const sweep = job('sweep');
+  assert.ok(sweep.includes("TEST_ACC_SWEEP_ZONE: ${{ inputs.suite == 'object_storage' && 'US-EAST-04A'"));
+  const commands = sweep.split(/^      - /m).filter(step => step.includes('run: make testacc-sweep'));
+  assert.deepEqual(commands.map(step => step.match(/^        if: (.*)$/m)?.[1]), [undefined, "${{ inputs.suite == 'object_storage' }}"]);
+  assert.deepEqual(commands.map(step => step.match(/^        run: (.*)$/m)?.[1]), [
+    "make testacc-sweep SUITES='${{ inputs.suite }}'",
+    'make testacc-sweep SUITES=object_storage TEST_ACC_SWEEP_ZONE=US-EAST-02A TEST_ACC_SWEEP_RUN=coreweave_object_storage_bucket',
+  ]);
 });
 
 test('only non-blocking acceptance tolerates job failure and reports the real result', () => {

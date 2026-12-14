@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"regexp"
 	"strings"
@@ -13,7 +14,6 @@ import (
 	api "buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go/coreweave/registry/v1alpha1"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	containerregistry "github.com/coreweave/terraform-provider-coreweave/coreweave/container_registry"
-	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/stretchr/testify/require"
@@ -22,6 +22,8 @@ import (
 )
 
 const (
+	sweepTestOrganization  = "test-sweep-organization"
+	sweepTestPrincipal     = "test-sweep-principal"
 	testSweepNamespaceName = "namespaces/q-tfacc-cr-0123abcd"
 	namespaceResourceType  = "coreweave_container_registry_namespace"
 )
@@ -63,7 +65,7 @@ func sweepRegistryNamespaces(zone string) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 	defer cancel()
-	c, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+	c, _, err := testutil.NewSweepClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -122,16 +124,59 @@ func TestSweepScope(t *testing.T) {
 	require.Error(t, err)
 }
 
-// TestSweeperDeletesOnlySelectedNamespace exercises registered cleanup against the Connect harness.
-func TestSweeperDeletesOnlySelectedNamespace(t *testing.T) {
+func newRegistrySweepHarness(t *testing.T, identityStatus int) *harness {
+	t.Helper()
 	h := newHarness(t, "namespace")
+	h.mux.HandleFunc("GET /v1beta1/auth/whoami", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(identityStatus)
+		if identityStatus == http.StatusOK {
+			_, _ = fmt.Fprintf(w, `{"principal":{"orgUid":%q,"uid":%q}}`, sweepTestOrganization, sweepTestPrincipal)
+		}
+	})
 	t.Setenv("COREWEAVE_CONTAINER_REGISTRY_TEST_ZONE", testutil.AcceptanceTestZone)
 	t.Setenv("COREWEAVE_CONTAINER_REGISTRY_TEST_PREFIX", "q-tfacc-cr-")
+	t.Setenv("TEST_ACC_SWEEP_PARALLEL", "1")
 	t.Setenv("TEST_ACC_SWEEP_MIN_AGE", "2h")
+	return h
+}
+
+func TestSweeperRejectsUnverifiedIdentityBeforeListingNamespaces(t *testing.T) {
+	for _, tc := range []struct {
+		name, organization, principal string
+		identityStatus                int
+		dryRun                        bool
+	}{
+		{"missing organization", "", sweepTestPrincipal, http.StatusOK, false},
+		{"blank principal", sweepTestOrganization, "  ", http.StatusOK, false},
+		{"wrong organization", "other-organization", sweepTestPrincipal, http.StatusOK, false},
+		{"wrong principal", sweepTestOrganization, "other-principal", http.StatusOK, false},
+		{"lookup failed", sweepTestOrganization, sweepTestPrincipal, http.StatusForbidden, false},
+		{"dry run with wrong principal", sweepTestOrganization, "other-principal", http.StatusOK, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newRegistrySweepHarness(t, tc.identityStatus)
+			t.Setenv("TEST_ACC_SWEEP_ORGANIZATION_ID", tc.organization)
+			t.Setenv("TEST_ACC_SWEEP_PRINCIPAL_ID", tc.principal)
+			t.Setenv("SWEEP_DRY_RUN", fmt.Sprint(tc.dryRun))
+
+			require.Error(t, sweepRegistryNamespaces(testutil.AcceptanceTestZone))
+			require.Zero(t, h.fake.namespaceLists)
+			require.Empty(t, h.fake.deletes)
+		})
+	}
+}
+
+// TestSweeperDeletesOnlySelectedNamespace exercises registered cleanup against the Connect harness.
+func TestSweeperDeletesOnlySelectedNamespace(t *testing.T) {
+	h := newRegistrySweepHarness(t, http.StatusOK)
+	t.Setenv("TEST_ACC_SWEEP_ORGANIZATION_ID", sweepTestOrganization)
+	t.Setenv("TEST_ACC_SWEEP_PRINCIPAL_ID", sweepTestPrincipal)
 	t.Setenv("SWEEP_DRY_RUN", "true")
 	h.fake.namespace.Name = testSweepNamespaceName
 	h.fake.namespace.CreateTime = timestamppb.New(time.Now().Add(-24 * time.Hour))
 	require.NoError(t, sweepRegistryNamespaces(testutil.AcceptanceTestZone))
+	require.Equal(t, 1, h.fake.namespaceLists)
 	require.Empty(t, h.fake.deletes)
 	t.Setenv("SWEEP_DRY_RUN", "false")
 	h.fake.namespace.CreateTime = timestamppb.Now()
