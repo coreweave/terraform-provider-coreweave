@@ -367,11 +367,10 @@ func TestStateChangeConfPolling(t *testing.T) {
 	const interval = 10 * time.Millisecond
 	tests := map[string]struct {
 		polling          coreweave.Polling
-		wantMinTimeout   time.Duration
 		wantPollInterval time.Duration
 	}{
-		"production":     {coreweave.Polling{}, 5 * time.Second, 0},
-		"local override": {coreweave.Polling{Interval: interval}, interval, interval},
+		"production":     {coreweave.Polling{}, 0},
+		"local override": {coreweave.Polling{Interval: interval}, interval},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -381,9 +380,11 @@ func TestStateChangeConfPolling(t *testing.T) {
 				"update": r.updateStateChangeConf(context.Background(), "dep-1"),
 				"delete": r.deleteStateChangeConf(context.Background(), "dep-1"),
 			} {
-				if conf.MinTimeout != tc.wantMinTimeout || conf.PollInterval != tc.wantPollInterval {
+				// MinTimeout keeps its production value. PollInterval alone
+				// overrides the SDK's backoff when it is set.
+				if conf.MinTimeout != 5*time.Second || conf.PollInterval != tc.wantPollInterval {
 					t.Fatalf("%s waiter MinTimeout = %v, PollInterval = %v; want %v, %v",
-						waiter, conf.MinTimeout, conf.PollInterval, tc.wantMinTimeout, tc.wantPollInterval)
+						waiter, conf.MinTimeout, conf.PollInterval, 5*time.Second, tc.wantPollInterval)
 				}
 			}
 		})

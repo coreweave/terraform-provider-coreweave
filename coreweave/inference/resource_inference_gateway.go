@@ -371,7 +371,7 @@ func (r *InferenceGatewayResource) Create(ctx context.Context, req resource.Crea
 			return gw, status.String(), nil
 		},
 		Timeout:      45 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 
@@ -476,7 +476,7 @@ func (r *InferenceGatewayResource) Update(ctx context.Context, req resource.Upda
 			return gw, status.String(), nil
 		},
 		Timeout:      20 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 
@@ -550,7 +550,7 @@ func (r *InferenceGatewayResource) Delete(ctx context.Context, req resource.Dele
 			return gw, gw.GetStatus().GetStatus().String(), nil
 		},
 		Timeout:      20 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 

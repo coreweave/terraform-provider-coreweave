@@ -262,7 +262,7 @@ func (r *InferenceCapacityClaimResource) Create(ctx context.Context, req resourc
 			return cc, status.String(), nil
 		},
 		Timeout:      45 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 
@@ -369,7 +369,7 @@ func (r *InferenceCapacityClaimResource) Update(ctx context.Context, req resourc
 			return cc, status.String(), nil
 		},
 		Timeout:      20 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 
@@ -441,7 +441,7 @@ func (r *InferenceCapacityClaimResource) Delete(ctx context.Context, req resourc
 			return cc, cc.GetStatus().GetStatus().String(), nil
 		},
 		Timeout:      20 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 

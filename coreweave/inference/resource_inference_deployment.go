@@ -693,7 +693,7 @@ func (r *InferenceDeploymentResource) Create(ctx context.Context, req resource.C
 		Target:       []string{resourcesAppliedState},
 		Refresh:      r.resourcesAppliedRefresh(ctx, deploymentID),
 		Timeout:      45 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 
@@ -758,7 +758,7 @@ func (r *InferenceDeploymentResource) updateStateChangeConf(
 		Target:       []string{resourcesAppliedState},
 		Refresh:      r.resourcesAppliedRefresh(ctx, deploymentID),
 		Timeout:      20 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 }
@@ -839,7 +839,7 @@ func (r *InferenceDeploymentResource) deleteStateChangeConf(ctx context.Context,
 		Target:       []string{deletedState},
 		Refresh:      r.deletedRefresh(ctx, deploymentID),
 		Timeout:      20 * time.Minute,
-		MinTimeout:   r.polling.IntervalOr(5 * time.Second),
+		MinTimeout:   5 * time.Second,
 		PollInterval: r.polling.Interval,
 	}
 }
