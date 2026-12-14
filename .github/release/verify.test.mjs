@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -30,13 +30,14 @@ function run(t, overrides = {}) {
     validationRuns: [validationRun], acceptanceRuns: [acceptanceRun], validationChecks: [validation],
     checks: [check], headTree: tree, mergeTree: tree, ...overrides }));
   writeFileSync(join(dir, 'mock.mjs'), `
-    import { readFileSync } from 'node:fs';
+    import { readFileSync, writeFileSync } from 'node:fs';
     const data = JSON.parse(readFileSync(process.env.RESPONSES));
     const args = process.argv.slice(2);
     if (data.apiError) process.exit(1);
     if (args[0] === 'api' && args[1] === '--paginate' && args[2]?.includes('/actions/workflows/')) {
       const url = new URL(args[2], 'https://api.github.com/');
       const qa = url.pathname.endsWith('/release-acceptance.yml/runs');
+      if (qa) writeFileSync(new URL('./queried-hosted-acceptance', import.meta.url), '');
       if (url.pathname !== '/repos/public/fixture/actions/workflows/' + (qa ? 'release-acceptance.yml' : 'test.yml') + '/runs' ||
           url.searchParams.get('event') !== (qa ? 'push' : 'pull_request') ||
           url.searchParams.get('branch') !== 'release-please--branches--main' || url.searchParams.get('head_sha') !== '${head}') process.exit(99);
@@ -65,7 +66,8 @@ function run(t, overrides = {}) {
     PATH: `${dir}:${process.env.PATH}`, NODE: process.execPath, MOCK: join(dir, 'mock.mjs'), RESPONSES: join(dir, 'responses.json'),
     PR_NUMBER: overrides.number ?? '7', GITHUB_REPOSITORY: repo, GITHUB_OUTPUT: output,
     GITHUB_EVENT_NAME: overrides.event ?? 'workflow_dispatch', GITHUB_SHA: overrides.sha ?? commit } });
-  return { ...result, output: readFileSync(output, 'utf8') };
+  return { ...result, output: readFileSync(output, 'utf8'),
+    queriedHostedAcceptance: existsSync(join(dir, 'queried-hosted-acceptance')) };
 }
 
 test('a fully validated merged candidate exports the exact merge commit', t => {
@@ -74,12 +76,12 @@ test('a fully validated merged candidate exports the exact merge commit', t => {
   assert.equal(result.output, publishedCandidate);
 });
 
-test('a push finds the exact merged release PR and runs the normal acceptance gate', t => {
+test('a push finds the exact merged release PR and requires PR validation', t => {
   const result = run(t, { event: 'push', number: '', associations: [[], [associatedPR]] });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.output, publishedCandidate);
 
-  const failedGate = run(t, { event: 'push', checks: [] });
+  const failedGate = run(t, { event: 'push', validationChecks: [] });
   assert.notEqual(failedGate.status, 0);
   assert.equal(failedGate.output, '');
 });
@@ -113,34 +115,33 @@ test('manual recovery can select an older merge commit', t => {
   assert.equal(result.output, publishedCandidate);
 });
 
-test('missing, duplicate, unsuccessful or unrelated release checks block publication', t => {
-  for (const checks of [[], [check, check], ...['failure', 'cancelled', 'skipped', 'neutral', null].map(conclusion => [{ ...check, conclusion }]),
-    [{ ...check, name: 'PR validation' }], [{ ...check, name: 'Release acceptance' }],
-    [{ ...check, name: 'Release acceptance for PR #8' }]]) {
-    const result = run(t, { checks });
-    assert.notEqual(result.status, 0, JSON.stringify(checks));
-    assert.equal(result.output, '');
+test('push and manual publication do not query hosted release acceptance', t => {
+  for (const overrides of [{ event: 'push', acceptanceRuns: [] }, { watchExit: 1 }, { watchExit: 8 }]) {
+    const result = run(t, overrides);
+    assert.equal(result.queriedHostedAcceptance, false);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.output, publishedCandidate);
   }
 });
 
 test('publication requires the PR validation job in the candidate PR run', t => {
-  for (const validationChecks of [[], [validation, validation], [check], [{ ...validation, conclusion: 'skipped' }]]) {
+  for (const validationChecks of [[], [validation, validation], [check],
+    ...['failure', 'cancelled', 'skipped', 'neutral', null].map(conclusion => [{ ...validation, conclusion }])]) {
     const result = run(t, { validationChecks });
     assert.notEqual(result.status, 0, JSON.stringify(validationChecks));
     assert.equal(result.output, '');
   }
 });
 
-test('publication identifies the candidate PR and release branch runs among other runs at the same SHA', t => {
+test('publication identifies the candidate PR validation run among other runs at the same SHA', t => {
   const anotherPR = { ...validationRun, id: 321, run_number: 10, display_title: 'Tests for PR #8' };
   const fork = { ...validationRun, id: 654, run_number: 11, head_repository: { full_name: 'fork/fixture' } };
-  const olderAcceptance = { ...acceptanceRun, id: 455, run_number: 11 };
-  const result = run(t, { validationRuns: [anotherPR, fork, validationRun], acceptanceRuns: [olderAcceptance, acceptanceRun] });
+  const result = run(t, { validationRuns: [anotherPR, fork, validationRun] });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.output, publishedCandidate);
 
-  for (const overrides of [{ validationRuns: [anotherPR, fork] }, { acceptanceRuns: [] }, { validationRuns: [] }]) {
-    const missing = run(t, overrides);
+  for (const validationRuns of [[anotherPR, fork], []]) {
+    const missing = run(t, { validationRuns });
     assert.notEqual(missing.status, 0);
     assert.equal(missing.output, '');
   }
@@ -160,7 +161,7 @@ test('unmerged, forked, unrelated and malformed release PRs block publication', 
 });
 
 test('API errors, pending/failed checks and untested merge changes cannot export a candidate', t => {
-  for (const overrides of [{ apiError: true }, { watchExit: 1 }, { watchExit: 8 }, { validationWatchExit: 1 },
+  for (const overrides of [{ apiError: true }, { validationWatchExit: 1 }, { validationWatchExit: 8 },
     { mergeTree: 'd'.repeat(40) }, { headTree: 'null', mergeTree: 'null' }, { number: '7; invalid' }]) {
     const result = run(t, overrides);
     assert.notEqual(result.status, 0);
@@ -188,7 +189,7 @@ test('automatic and manual publication share the gate before candidate code and 
 });
 
 test('publication checks do not become prerequisites for the selected Tests run', t => {
-  const result = run(t, { checks: [check, { name: 'validation', conclusion: null, event: 'push' }] });
+  const result = run(t, { validationChecks: [validation, { name: 'validation', conclusion: null, event: 'push' }] });
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.output, publishedCandidate);
 });

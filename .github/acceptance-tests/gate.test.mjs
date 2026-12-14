@@ -51,6 +51,25 @@ test('only release branch pushes can select a PR and start the full QA matrix', 
   assert.doesNotMatch(matrix, /continue-on-error:|always\(/);
 });
 
+test('the release branch passes only the shared QA API token to acceptance', () => {
+  const matrix = job(readWorkflow('release-acceptance.yml'), 'acceptance-tests');
+  const workflow = readWorkflow('acceptance-test.yaml');
+  const expectedMapping = '      COREWEAVE_API_TOKEN: ${{ secrets.COREWEAVE_API_TOKEN }}';
+  assert.equal(matrix.match(/^    secrets:\n((?:      .+\n)+)/m)?.[1].trimEnd(), expectedMapping);
+  assert.equal(workflow.match(/^    secrets:\n((?:      .+\n)+)/m)?.[1].trimEnd(),
+    '      COREWEAVE_API_TOKEN:\n        required: true');
+});
+
+test('all suites use the shared QA API and object storage uses QA S3', () => {
+  const workflow = readWorkflow('acceptance-test.yaml');
+  for (const id of ['sweep', 'test', 'nonblocking']) {
+    const section = job(workflow, id);
+    assert.match(section, /^      COREWEAVE_API_ENDPOINT: \$\{\{ vars\.COREWEAVE_API_ENDPOINT \}\}$/m);
+    assert.match(section, /^      COREWEAVE_API_TOKEN: \$\{\{ secrets\.COREWEAVE_API_TOKEN \}\}$/m);
+  }
+  assert.match(workflow, /^env:\n  COREWEAVE_S3_ENDPOINT: \$\{\{ inputs\.suite == 'object_storage' && 'https:\/\/cwobject-staging\.com' \|\| '' \}\}$/m);
+});
+
 test('the release acceptance result requires successful selection and all blocking suites', () => {
   const marker = job(readWorkflow('release-acceptance.yml'), 'release-acceptance');
   assert.ok(marker.includes("    name: 'Release acceptance for PR #${{ needs.select-acceptance.outputs.pr-number }}'"));
