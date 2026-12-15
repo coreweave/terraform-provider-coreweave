@@ -178,8 +178,7 @@ func NewInferenceDeploymentResource() resource.Resource {
 }
 
 type InferenceDeploymentResource struct {
-	client  *coreweave.InferenceClient
-	polling coreweave.Polling
+	client *coreweave.InferenceClient
 }
 
 // Nested model types.
@@ -567,7 +566,6 @@ func (r *InferenceDeploymentResource) Configure(_ context.Context, req resource.
 	}
 
 	r.client = client.Inference
-	r.polling = client.Polling
 }
 
 // ModifyPlan validates runtime.engine against the engines the API server
@@ -690,11 +688,10 @@ func (r *InferenceDeploymentResource) Create(ctx context.Context, req resource.C
 			inferencev1.Status_STATUS_CREATING.String(),
 			inferencev1.Status_STATUS_UNSPECIFIED.String(),
 		},
-		Target:       []string{resourcesAppliedState},
-		Refresh:      r.resourcesAppliedRefresh(ctx, deploymentID),
-		Timeout:      45 * time.Minute,
-		MinTimeout:   5 * time.Second,
-		PollInterval: r.polling.Interval,
+		Target:     []string{resourcesAppliedState},
+		Refresh:    r.resourcesAppliedRefresh(ctx, deploymentID),
+		Timeout:    45 * time.Minute,
+		MinTimeout: 5 * time.Second,
 	}
 
 	raw, err := conf.WaitForStateContext(ctx)
@@ -755,11 +752,10 @@ func (r *InferenceDeploymentResource) updateStateChangeConf(
 			inferencev1.Status_STATUS_UNSPECIFIED.String(),
 			inferencev1.Status_STATUS_READY.String(),
 		},
-		Target:       []string{resourcesAppliedState},
-		Refresh:      r.resourcesAppliedRefresh(ctx, deploymentID),
-		Timeout:      20 * time.Minute,
-		MinTimeout:   5 * time.Second,
-		PollInterval: r.polling.Interval,
+		Target:     []string{resourcesAppliedState},
+		Refresh:    r.resourcesAppliedRefresh(ctx, deploymentID),
+		Timeout:    20 * time.Minute,
+		MinTimeout: 5 * time.Second,
 	}
 }
 
@@ -836,11 +832,10 @@ func (r *InferenceDeploymentResource) deleteStateChangeConf(ctx context.Context,
 			inferencev1.Status_STATUS_FAILED.String(),
 			inferencev1.Status_STATUS_UNSPECIFIED.String(),
 		},
-		Target:       []string{deletedState},
-		Refresh:      r.deletedRefresh(ctx, deploymentID),
-		Timeout:      20 * time.Minute,
-		MinTimeout:   5 * time.Second,
-		PollInterval: r.polling.Interval,
+		Target:     []string{deletedState},
+		Refresh:    r.deletedRefresh(ctx, deploymentID),
+		Timeout:    20 * time.Minute,
+		MinTimeout: 5 * time.Second,
 	}
 }
 

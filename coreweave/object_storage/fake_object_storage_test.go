@@ -2,6 +2,7 @@ package objectstorage_test
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"maps"
@@ -17,12 +18,53 @@ import (
 	cwobjectv1 "buf.build/gen/go/coreweave/cwobject/protocolbuffers/go/cwobject/v1"
 	"connectrpc.com/connect/v2"
 	"connectrpc.com/connect/v2/connecthttp"
+	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
+	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
+	"github.com/hashicorp/terraform-plugin-framework/providerserver"
+	"github.com/hashicorp/terraform-plugin-framework/resource"
+	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-// localTestPollInterval replaces production polling intervals in Terraform
-// tests that run against fakeObjectStorage.
-const localTestPollInterval = 10 * time.Millisecond
+// localTestWait replaces production waits in Terraform tests that run against
+// fakeObjectStorage.
+const localTestWait = 10 * time.Millisecond
+
+// localTestProvider is the CoreWeave provider with its Object Storage
+// resources' waits shortened to wait. Terraform tests run a separate terraform
+// process over loopback HTTP, so they can't use a testing/synctest fake clock.
+type localTestProvider struct {
+	*provider.CoreweaveProvider
+
+	wait time.Duration
+}
+
+func (p localTestProvider) Resources(ctx context.Context) []func() resource.Resource {
+	constructors := p.CoreweaveProvider.Resources(ctx)
+	for i, construct := range constructors {
+		constructors[i] = func() resource.Resource {
+			return objectstorage.WithLocalTestTiming(construct(), p.wait)
+		}
+	}
+
+	return constructors
+}
+
+// localTestProviderFactories returns provider factories for Terraform tests
+// against fakeObjectStorage. Live acceptance tests must use
+// provider.TestProtoV6ProviderFactories.
+func localTestProviderFactories(t *testing.T) map[string]func() (tfprotov6.ProviderServer, error) {
+	t.Helper()
+
+	coreweaveProvider, ok := provider.New("test")().(*provider.CoreweaveProvider)
+	if !ok {
+		t.Fatal("provider.New() did not return a *provider.CoreweaveProvider")
+	}
+
+	return map[string]func() (tfprotov6.ProviderServer, error){
+		"coreweave": providerserver.NewProtocol6WithError(localTestProvider{CoreweaveProvider: coreweaveProvider, wait: localTestWait}),
+	}
+}
 
 // S3 operation names recorded by fakeObjectStorage.
 const (
@@ -107,6 +149,8 @@ type fakeS3Error struct {
 // newFakeObjectStorage starts a fake for buckets in zone and points the
 // provider's API and S3 endpoints at it with a dummy token. Because it sets
 // environment variables, the calling test must not run in parallel.
+//
+//nolint:unparam // Tests of zone handling will pass other zones.
 func newFakeObjectStorage(t *testing.T, zone string) *fakeObjectStorage {
 	t.Helper()
 
@@ -292,11 +336,17 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 		w.WriteHeader(http.StatusNoContent)
 
 	case opPutBucketVersioning:
-		if strings.Contains(request.Body, "<Status>Suspended</Status>") {
-			stored.versioning = "Suspended"
-		} else {
-			stored.versioning = "Enabled"
+		// Store only a status S3 accepts, so a provider that sends anything
+		// else fails here instead of passing as Enabled.
+		var configuration struct {
+			Status string `xml:"Status"`
 		}
+		if err := xml.Unmarshal([]byte(request.Body), &configuration); err != nil ||
+			(configuration.Status != "Enabled" && configuration.Status != "Suspended") {
+			writeS3Error(w, r, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
+			return
+		}
+		stored.versioning = configuration.Status
 		w.WriteHeader(http.StatusOK)
 
 	case opGetBucketVersioning:
@@ -473,8 +523,49 @@ func TestFakeObjectStorageRejectsDuplicateBucketCreation(t *testing.T) {
 	}
 }
 
+func TestFakeObjectStorageRejectsInvalidVersioningStatus(t *testing.T) {
+	fake := newFakeObjectStorage(t, "US-EAST-04A")
+
+	versioning := func(status string) string {
+		return fmt.Sprintf(`<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>%s</Status></VersioningConfiguration>`, status)
+	}
+
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket", ""); got != http.StatusOK {
+		t.Fatalf("CreateBucket status = %d, want %d", got, http.StatusOK)
+	}
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?versioning", versioning("Suspended")); got != http.StatusOK {
+		t.Fatalf("PutBucketVersioning(Suspended) status = %d, want %d", got, http.StatusOK)
+	}
+
+	for name, body := range map[string]string{
+		"unknown status": versioning("Typo"),
+		"missing status": `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></VersioningConfiguration>`,
+		"malformed XML":  "<VersioningConfiguration>",
+	} {
+		if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?versioning", body); got != http.StatusBadRequest {
+			t.Errorf("PutBucketVersioning with %s: status = %d, want %d", name, got, http.StatusBadRequest)
+		}
+	}
+
+	// The rejected writes must leave the stored status in place.
+	status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?versioning", "")
+	if status != http.StatusOK || !strings.Contains(body, "<Status>Suspended</Status>") {
+		t.Errorf("GetBucketVersioning after rejected writes = %d %q, want %d with status Suspended", status, body, http.StatusOK)
+	}
+}
+
 // fakeS3Status sends one unsigned request to the fake and returns its status.
 func fakeS3Status(t *testing.T, fake *fakeObjectStorage, method, path, body string) int {
+	t.Helper()
+
+	status, _ := fakeS3Response(t, fake, method, path, body)
+
+	return status
+}
+
+// fakeS3Response sends one unsigned request to the fake and returns its status
+// and body.
+func fakeS3Response(t *testing.T, fake *fakeObjectStorage, method, path, body string) (int, string) {
 	t.Helper()
 
 	request, err := http.NewRequestWithContext(t.Context(), method, fake.URL+path, strings.NewReader(body))
@@ -485,7 +576,12 @@ func fakeS3Status(t *testing.T, fake *fakeObjectStorage, method, path, body stri
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
-	_ = response.Body.Close()
+	defer func() { _ = response.Body.Close() }()
 
-	return response.StatusCode
+	responseBody, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read %s %s response: %v", method, path, err)
+	}
+
+	return response.StatusCode, string(responseBody)
 }

@@ -216,7 +216,6 @@ func (r *BucketInventoryResource) Configure(_ context.Context, req resource.Conf
 		return
 	}
 	r.client = client
-	r.bucketPropagationOptions = s3PhaseOptionsFor(client.Polling)
 }
 
 // expandInventoryConfiguration translates the Terraform model into the AWS SDK

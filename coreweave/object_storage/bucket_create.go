@@ -111,7 +111,11 @@ func bucketNameOwned(ctx context.Context, client interface {
 // createBucketSafely creates once after proving the name is absent. A lost
 // response is accepted only when a fresh inventory and location lookup prove
 // that the caller owns the bucket in the requested zone.
-func createBucketSafely(
+func createBucketSafely(ctx context.Context, client bucketCreateAPI, bucket, zone string) error {
+	return createBucketSafelyWithOptions(ctx, client, bucket, zone, s3PhaseOptions{})
+}
+
+func createBucketSafelyWithOptions(
 	ctx context.Context,
 	client bucketCreateAPI,
 	bucket, zone string,

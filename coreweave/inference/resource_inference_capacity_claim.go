@@ -41,8 +41,7 @@ func NewInferenceCapacityClaimResource() resource.Resource {
 }
 
 type InferenceCapacityClaimResource struct {
-	client  *coreweave.InferenceClient
-	polling coreweave.Polling
+	client *coreweave.InferenceClient
 }
 
 // Nested model types.
@@ -204,7 +203,6 @@ func (r *InferenceCapacityClaimResource) Configure(_ context.Context, req resour
 	}
 
 	r.client = client.Inference
-	r.polling = client.Polling
 }
 
 func (r *InferenceCapacityClaimResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -261,9 +259,8 @@ func (r *InferenceCapacityClaimResource) Create(ctx context.Context, req resourc
 			}
 			return cc, status.String(), nil
 		},
-		Timeout:      45 * time.Minute,
-		MinTimeout:   5 * time.Second,
-		PollInterval: r.polling.Interval,
+		Timeout:    45 * time.Minute,
+		MinTimeout: 5 * time.Second,
 	}
 
 	raw, err := conf.WaitForStateContext(ctx)
@@ -368,9 +365,8 @@ func (r *InferenceCapacityClaimResource) Update(ctx context.Context, req resourc
 			}
 			return cc, status.String(), nil
 		},
-		Timeout:      20 * time.Minute,
-		MinTimeout:   5 * time.Second,
-		PollInterval: r.polling.Interval,
+		Timeout:    20 * time.Minute,
+		MinTimeout: 5 * time.Second,
 	}
 
 	raw, err := conf.WaitForStateContext(ctx)
@@ -440,9 +436,8 @@ func (r *InferenceCapacityClaimResource) Delete(ctx context.Context, req resourc
 			cc := getResp.GetCapacityClaim()
 			return cc, cc.GetStatus().GetStatus().String(), nil
 		},
-		Timeout:      20 * time.Minute,
-		MinTimeout:   5 * time.Second,
-		PollInterval: r.polling.Interval,
+		Timeout:    20 * time.Minute,
+		MinTimeout: 5 * time.Second,
 	}
 
 	_, err = conf.WaitForStateContext(ctx)

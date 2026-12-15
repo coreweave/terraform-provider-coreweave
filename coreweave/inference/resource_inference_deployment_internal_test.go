@@ -3,8 +3,10 @@ package inference
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"buf.build/gen/go/coreweave/inference/connectrpc/go/v2/coreweave/inference/v1alpha1/inferencev1alpha1connect"
@@ -359,34 +361,85 @@ func TestDeletedRefresh(t *testing.T) {
 	}
 }
 
-// TestStateChangeConfPolling verifies that waiters keep production polling
-// unless the provider overrides it for local tests.
-func TestStateChangeConfPolling(t *testing.T) {
+// scriptedDeploymentServiceClient answers each GetDeployment call with the
+// next scripted result and records when the call arrived.
+type scriptedDeploymentServiceClient struct {
+	inferencev1alpha1connect.DeploymentServiceClient
+
+	results []scriptedGetDeployment
+	calls   []time.Time
+}
+
+type scriptedGetDeployment struct {
+	deployment *inferencev1.Deployment
+	err        error
+}
+
+func (s *scriptedDeploymentServiceClient) GetDeployment(
+	_ context.Context,
+	_ *inferencev1.GetDeploymentRequest,
+) (*inferencev1.GetDeploymentResponse, error) {
+	if len(s.calls) >= len(s.results) {
+		return nil, fmt.Errorf("unexpected GetDeployment call %d", len(s.calls)+1)
+	}
+	result := s.results[len(s.calls)]
+	s.calls = append(s.calls, time.Now())
+	if result.err != nil {
+		return nil, result.err
+	}
+
+	return &inferencev1.GetDeploymentResponse{Deployment: result.deployment}, nil
+}
+
+// TestStateChangeWaitersKeepPolling runs the update and delete waiters with
+// their production timing on a testing/synctest fake clock. Each waiter must
+// poll again after a pending response, five seconds later, and finish on the
+// target state.
+func TestStateChangeWaitersKeepPolling(t *testing.T) {
 	t.Parallel()
 
-	const interval = 10 * time.Millisecond
 	tests := map[string]struct {
-		polling          coreweave.Polling
-		wantPollInterval time.Duration
+		results []scriptedGetDeployment
+		conf    func(context.Context, *InferenceDeploymentResource) retry.StateChangeConf
 	}{
-		"production":     {coreweave.Polling{}, 0},
-		"local override": {coreweave.Polling{Interval: interval}, interval},
+		"update waits for resources applied": {
+			results: []scriptedGetDeployment{
+				{deployment: deploymentWith(inferencev1.Status_STATUS_UPDATING, cond(conditionTypeResourcesApplied, inferencev1.Condition_STATUS_FALSE))},
+				{deployment: deploymentWith(inferencev1.Status_STATUS_UPDATING, cond(conditionTypeResourcesApplied, inferencev1.Condition_STATUS_TRUE))},
+			},
+			conf: func(ctx context.Context, r *InferenceDeploymentResource) retry.StateChangeConf {
+				return r.updateStateChangeConf(ctx, "dep-1")
+			},
+		},
+		"delete waits for not found": {
+			results: []scriptedGetDeployment{
+				{deployment: deploymentWith(inferencev1.Status_STATUS_DELETING)},
+				{err: connect.NewError(connect.CodeNotFound, "gone")},
+			},
+			conf: func(ctx context.Context, r *InferenceDeploymentResource) retry.StateChangeConf {
+				return r.deleteStateChangeConf(ctx, "dep-1")
+			},
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r := &InferenceDeploymentResource{polling: tc.polling}
-			for waiter, conf := range map[string]retry.StateChangeConf{
-				"update": r.updateStateChangeConf(context.Background(), "dep-1"),
-				"delete": r.deleteStateChangeConf(context.Background(), "dep-1"),
-			} {
-				// MinTimeout keeps its production value. PollInterval alone
-				// overrides the SDK's backoff when it is set.
-				if conf.MinTimeout != 5*time.Second || conf.PollInterval != tc.wantPollInterval {
-					t.Fatalf("%s waiter MinTimeout = %v, PollInterval = %v; want %v, %v",
-						waiter, conf.MinTimeout, conf.PollInterval, 5*time.Second, tc.wantPollInterval)
+			synctest.Test(t, func(t *testing.T) {
+				client := &scriptedDeploymentServiceClient{results: tc.results}
+				r := &InferenceDeploymentResource{client: &coreweave.InferenceClient{DeploymentServiceClient: client}}
+
+				conf := tc.conf(t.Context(), r)
+				if _, err := conf.WaitForStateContext(t.Context()); err != nil {
+					t.Fatalf("WaitForStateContext() error = %v", err)
 				}
-			}
+
+				if len(client.calls) != len(tc.results) {
+					t.Fatalf("GetDeployment calls = %d, want %d", len(client.calls), len(tc.results))
+				}
+				if got := client.calls[1].Sub(client.calls[0]); got != 5*time.Second {
+					t.Fatalf("time between polls = %v, want 5s", got)
+				}
+			})
 		})
 	}
 }

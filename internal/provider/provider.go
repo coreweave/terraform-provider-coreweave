@@ -38,8 +38,6 @@ const (
 	CoreweaveApiEndpointDefault string        = "https://api.coreweave.com/" //nolint:staticcheck
 	CoreWeaveS3EndpointDefault  string        = "https://cwobject.com"
 	DefaultHTTPTimeout          time.Duration = 10 * time.Second
-
-	providerTypeName = "coreweave"
 )
 
 // TestProtoV6ProviderFactories are used to instantiate a provider during
@@ -47,27 +45,13 @@ const (
 // CLI command executed to create a provider server to which the CLI can
 // reattach.
 var TestProtoV6ProviderFactories = map[string]func() (tfprotov6.ProviderServer, error){
-	providerTypeName: providerserver.NewProtocol6WithError(
+	"coreweave": providerserver.NewProtocol6WithError(
 		func() provider.Provider {
 			return &CoreweaveProvider{
 				version: "test",
 			}
 		}(),
 	),
-}
-
-// LocalTestProtoV6ProviderFactories returns provider factories for tests
-// against a local fake service. Their provider uses interval for resource
-// polling, S3 convergence retries and readback confirmation delays. Timeouts
-// and the HTTP and S3 clients' own retry backoff are unchanged. Live
-// acceptance tests must use TestProtoV6ProviderFactories.
-func LocalTestProtoV6ProviderFactories(interval time.Duration) map[string]func() (tfprotov6.ProviderServer, error) {
-	return map[string]func() (tfprotov6.ProviderServer, error){
-		providerTypeName: providerserver.NewProtocol6WithError(&CoreweaveProvider{
-			version: "test",
-			polling: coreweave.Polling{Interval: interval},
-		}),
-	}
 }
 
 // Ensure CoreweaveProvider satisfies various provider interfaces.
@@ -82,10 +66,6 @@ type CoreweaveProvider struct {
 	// provider is built and ran locally, and "test" when running acceptance
 	// testing.
 	version string
-
-	// polling overrides production polling timing for local tests. It is
-	// zero in released providers.
-	polling coreweave.Polling
 }
 
 // CoreweaveProviderModel describes the provider data model.
@@ -97,7 +77,7 @@ type CoreweaveProviderModel struct {
 }
 
 func (p *CoreweaveProvider) Metadata(ctx context.Context, req provider.MetadataRequest, resp *provider.MetadataResponse) {
-	resp.TypeName = providerTypeName
+	resp.TypeName = "coreweave"
 	resp.Version = p.version
 }
 
@@ -147,7 +127,6 @@ func (p *CoreweaveProvider) Configure(ctx context.Context, req provider.Configur
 		resp.Diagnostics.AddError("failed to create coreweave client", err.Error())
 		return
 	}
-	client.Polling = p.polling
 
 	resp.DataSourceData = client
 	resp.ResourceData = client

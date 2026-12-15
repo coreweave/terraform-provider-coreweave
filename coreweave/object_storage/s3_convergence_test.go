@@ -5,10 +5,10 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/smithy-go"
-	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 )
 
@@ -16,6 +16,7 @@ const (
 	testConvergenceBucket            = "target"
 	testAccessDeniedCode             = "AccessDenied"
 	testBucketPolicyApplicationPhase = "bucket policy application"
+	testReadbackPhase                = "test readback"
 )
 
 func TestIsBucketSubresourceMutationRetryableS3Error(t *testing.T) {
@@ -131,7 +132,7 @@ func TestRunBucketReadbackPhaseUsesStableConvergence(t *testing.T) {
 			waits := 0
 			err := runBucketReadbackPhase(
 				t.Context(),
-				s3PhaseMetadata{phase: "test readback", bucket: testConvergenceBucket},
+				s3PhaseMetadata{phase: testReadbackPhase, bucket: testConvergenceBucket},
 				immediateS3PhaseOptions(&waits),
 				func(context.Context) (bool, error) {
 					if calls >= len(test.samples) {
@@ -152,6 +153,35 @@ func TestRunBucketReadbackPhaseUsesStableConvergence(t *testing.T) {
 	}
 }
 
+// TestRunBucketReadbackPhaseProductionConfirmationDelay runs readback with its
+// production options on a testing/synctest fake clock. A first match must be
+// confirmed by a second read five seconds later.
+func TestRunBucketReadbackPhaseProductionConfirmationDelay(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var calls []time.Time
+		err := runBucketReadbackPhase(
+			t.Context(),
+			s3PhaseMetadata{phase: testReadbackPhase, bucket: testConvergenceBucket},
+			s3PhaseOptions{},
+			func(context.Context) (bool, error) {
+				calls = append(calls, time.Now())
+				return true, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("runBucketReadbackPhase() error = %v", err)
+		}
+		if len(calls) != 2 {
+			t.Fatalf("readback calls = %d, want 2", len(calls))
+		}
+		if got := calls[1].Sub(calls[0]); got != 5*time.Second {
+			t.Fatalf("time between matching readbacks = %v, want 5s", got)
+		}
+	})
+}
+
 func TestRunBucketReadbackPhaseTriesImmediatelyAndSpansConfirmationWindow(t *testing.T) {
 	t.Parallel()
 
@@ -159,7 +189,7 @@ func TestRunBucketReadbackPhaseTriesImmediatelyAndSpansConfirmationWindow(t *tes
 	waits := []time.Duration{}
 	err := runBucketReadbackPhase(
 		t.Context(),
-		s3PhaseMetadata{phase: "test readback", bucket: testConvergenceBucket},
+		s3PhaseMetadata{phase: testReadbackPhase, bucket: testConvergenceBucket},
 		s3PhaseOptions{
 			now:   time.Now,
 			delay: func(int) time.Duration { return 0 },
@@ -324,28 +354,5 @@ func immediateS3PhaseOptions(waits *int) s3PhaseOptions {
 			(*waits)++
 			return ctx.Err()
 		},
-	}
-}
-
-func TestS3PhaseOptionsForPolling(t *testing.T) {
-	t.Parallel()
-
-	production := s3PhaseOptionsFor(coreweave.Polling{}).withDefaults()
-	if production.confirmationDelay != bucketReadbackConfirmationDelay {
-		t.Fatalf("production confirmation delay = %v, want %v", production.confirmationDelay, bucketReadbackConfirmationDelay)
-	}
-	if delay := production.delay(1); delay < bucketPropagationInitialBackoff/2 || delay > bucketPropagationInitialBackoff {
-		t.Fatalf("production first backoff = %v, want jittered %v", delay, bucketPropagationInitialBackoff)
-	}
-
-	const interval = 10 * time.Millisecond
-	local := s3PhaseOptionsFor(coreweave.Polling{Interval: interval}).withDefaults()
-	if local.confirmationDelay != interval {
-		t.Fatalf("local confirmation delay = %v, want %v", local.confirmationDelay, interval)
-	}
-	for _, attempt := range []int{1, 5} {
-		if delay := local.delay(attempt); delay != interval {
-			t.Fatalf("local backoff for attempt %d = %v, want %v", attempt, delay, interval)
-		}
 	}
 }

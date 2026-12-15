@@ -63,7 +63,6 @@ func (b *BucketPolicyResource) Configure(_ context.Context, req resource.Configu
 		return
 	}
 	b.client = client
-	b.bucketPropagationOptions = s3PhaseOptionsFor(client.Polling)
 }
 
 func (b *BucketPolicyResource) Metadata(ctx context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {

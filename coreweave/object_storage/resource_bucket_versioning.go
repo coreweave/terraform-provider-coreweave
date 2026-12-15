@@ -92,7 +92,6 @@ func (b *BucketVersioningResource) Configure(_ context.Context, req resource.Con
 	}
 
 	b.client = client
-	b.bucketPropagationOptions = s3PhaseOptionsFor(client.Polling)
 }
 
 func putBucketVersioning(

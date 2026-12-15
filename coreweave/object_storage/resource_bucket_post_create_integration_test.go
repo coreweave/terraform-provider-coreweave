@@ -6,7 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/terraform"
 )
@@ -46,7 +45,7 @@ resource "coreweave_object_storage_bucket_policy" "test" {
 `, postCreateTestBucket, postCreateTestZone, postCreateTestPolicy)
 
 	resource.UnitTest(t, resource.TestCase{
-		ProtoV6ProviderFactories: provider.LocalTestProtoV6ProviderFactories(localTestPollInterval),
+		ProtoV6ProviderFactories: localTestProviderFactories(t),
 		Steps: []resource.TestStep{{
 			Config: config,
 			Check: resource.ComposeAggregateTestCheckFunc(
@@ -66,17 +65,34 @@ resource "coreweave_object_storage_bucket_policy" "test" {
 					if got := fake.count(opPutBucketVersioning); got != 2 {
 						return fmt.Errorf("PutBucketVersioning requests = %d, want 2", got)
 					}
-					if got := fake.count(opGetBucketPolicy); got < 2 {
-						return fmt.Errorf("GetBucketPolicy requests = %d, want at least 2 after InvalidRegion", got)
-					}
-					if got := fake.count(opGetBucketVersioning); got < 2 {
-						return fmt.Errorf("GetBucketVersioning requests = %d, want at least 2 after InvalidRegion", got)
+					// Each readback must fail once with InvalidRegion, then
+					// confirm with two matching reads. Later refreshes may read
+					// again.
+					wantReadback := []int{http.StatusBadRequest, http.StatusOK, http.StatusOK}
+					for _, operation := range []string{opGetBucketPolicy, opGetBucketVersioning} {
+						got := requestStatuses(fake.requests(), postCreateTestBucket, operation)
+						if len(got) < len(wantReadback) || !slices.Equal(got[:len(wantReadback)], wantReadback) {
+							return fmt.Errorf("%s statuses = %v, want them to start with %v", operation, got, wantReadback)
+						}
 					}
 					return nil
 				},
 			),
 		}},
 	})
+}
+
+// requestStatuses returns the HTTP statuses the fake returned for operation on
+// bucket, in arrival order.
+func requestStatuses(requests []fakeS3Request, bucket, operation string) []int {
+	var statuses []int
+	for _, request := range requests {
+		if request.Bucket == bucket && request.Operation == operation {
+			statuses = append(statuses, request.Status)
+		}
+	}
+
+	return statuses
 }
 
 // childMutationBeforeBucketReady reports whether a policy or versioning write

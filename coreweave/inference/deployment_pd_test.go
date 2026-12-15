@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"strings"
 	"testing"
-	"time"
 
 	v1connect "buf.build/gen/go/coreweave/inference/connectrpc/go/v2/coreweave/inference/v1alpha1/inferencev1alpha1connect"
 	"connectrpc.com/connect/v2"
@@ -16,10 +15,6 @@ import (
 	testresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/plancheck"
 )
-
-// localTestPollInterval replaces production polling intervals in Terraform
-// tests that run against a local Inference service.
-const localTestPollInterval = 10 * time.Millisecond
 
 func pdDeploymentConfig(pd string) string {
 	return fmt.Sprintf(`
@@ -59,7 +54,7 @@ func TestDeploymentPDLifecycle(t *testing.T) {
 
 	//nolint:forbidigo // Local mock lifecycle is sequential and uses t.Setenv.
 	testresource.Test(t, testresource.TestCase{
-		IsUnitTest: true, ProtoV6ProviderFactories: provider.LocalTestProtoV6ProviderFactories(localTestPollInterval),
+		IsUnitTest: true, ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
 		Steps: []testresource.TestStep{
 			{Config: strings.Replace(withPD, "dynamo-vllm", "vllm", 1), PlanOnly: true, ExpectError: regexp.MustCompile(`pd requires runtime.engine`)},
 			{Config: withPD},

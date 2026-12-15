@@ -23,18 +23,27 @@ Check the Live column, and read the live test before retiring it.
 
 Start from one of these worked examples:
 
-* **S3:** `TestObjectStoragePostCreateInvalidRegion` in [`resource_bucket_post_create_unit_test.go`](coreweave/object_storage/resource_bucket_post_create_unit_test.go) applies and destroys a bucket with policy and versioning children.
+* **S3:** `TestObjectStoragePostCreateInvalidRegion` in [`resource_bucket_post_create_integration_test.go`](coreweave/object_storage/resource_bucket_post_create_integration_test.go) applies and destroys a bucket with policy and versioning children.
   It uses the shared `newFakeObjectStorage` fixture in [`fake_object_storage_test.go`](coreweave/object_storage/fake_object_storage_test.go).
   The fixture serves dummy S3 credentials and a stateful subset of the S3 API, records every S3 request, and scripts S3 errors with `failNext`.
   Add an S3 operation to the fixture when a test needs it.
 * **Connect:** `TestDeploymentPDLifecycle` in [`deployment_pd_test.go`](coreweave/inference/deployment_pd_test.go) applies, imports and plans an Inference deployment against a local Connect service.
 
-TF tests against a local fake should use `provider.LocalTestProtoV6ProviderFactories(interval)`.
-Its provider uses `interval` for resource polling, S3 convergence retries and readback confirmation delays, so pending states resolve in milliseconds.
-Timeouts are unchanged.
-The HTTP and S3 clients keep their own retry backoff: the AWS SDK retryer backs off for up to 5 seconds between attempts.
-A local test that scripts a retryable transport failure can therefore wait longer than `interval`.
-Object Storage and Inference resources read this setting.
+### Timing in local tests
+
+Production code has no test-only timing setting.
+Pick the tool by test type:
+
+* **Go tests of polling logic** use `testing/synctest`.
+  The code runs with its production delays on a fake clock, so a 5-second wait takes no real time.
+  See `TestStateChangeWaitersKeepPolling` in [`resource_inference_deployment_internal_test.go`](coreweave/inference/resource_inference_deployment_internal_test.go) and `TestRunBucketReadbackPhaseProductionConfirmationDelay` in [`s3_convergence_test.go`](coreweave/object_storage/s3_convergence_test.go).
+* **TF tests** can't use `testing/synctest`, because Terraform runs as a separate process over loopback HTTP.
+  Make the fake answer with the final state on the first read where the test allows it.
+  Where a test must go through a wait, use an injection point the resource already has.
+  For Object Storage, `localTestProviderFactories` in [`fake_object_storage_test.go`](coreweave/object_storage/fake_object_storage_test.go) wraps the provider and shortens the S3 convergence waits and the bucket polling interval through `WithLocalTestTiming` in [`export_test.go`](coreweave/object_storage/export_test.go).
+  Timeouts and the S3 client's own retry backoff are unchanged: the AWS SDK retryer backs off for up to 5 seconds between attempts, so a test that scripts a retryable transport failure can wait that long.
+
+Add a new timing hook to production code only when a concrete TF test can't work without one.
 Live tests keep using `provider.TestProtoV6ProviderFactories`.
 
 ## Running the PR tests
@@ -78,7 +87,6 @@ Baseline on 2026-12-09 at `d9d95bd`, with no `COREWEAVE_*` variables set:
 | API client, raw HTTP and Connect (`coreweave/client.go`, `retry.go`, `loginterceptor.go`) | Go: [`client_test.go`](coreweave/client_test.go) covers authentication, token refresh on raw HTTP and Connect retries, large Connect responses and API error handling. [`retry_test.go`](coreweave/retry_test.go) covers retry classification. [`loginterceptor_test.go`](coreweave/loginterceptor_test.go) covers request logging. | Indirect. | No known gap. Endpoint precedence through Terraform belongs to [CLDAPI-1067](https://coreweave.atlassian.net/browse/CLDAPI-1067). |
 | Authentication (`internal/auth`) | Go: [`token_source_test.go`](internal/auth/token_source_test.go) covers static tokens, per-attempt tokens, origin scoping, unusable endpoints and error propagation. [`connect_internal_test.go`](internal/auth/connect_internal_test.go) covers Connect error classification. | Indirect. | No known gap. |
 | S3 client (`coreweave/s3.go`) | Go: [`s3_test.go`](coreweave/s3_test.go) covers isolation from ambient AWS configuration, a single bounded retry layer, client cache isolation per principal and refresh behavior. [`client_internal_test.go`](coreweave/client_internal_test.go) covers the per-attempt timeout. | Every Object Storage live test. | S3 endpoint selection from HCL and environment is unverified. [CLDAPI-1067](https://coreweave.atlassian.net/browse/CLDAPI-1067). |
-| Local test polling (`coreweave/polling.go`) | Go: [`polling_test.go`](coreweave/polling_test.go), `TestS3PhaseOptionsForPolling` in [`s3_convergence_test.go`](coreweave/object_storage/s3_convergence_test.go) and `TestStateChangeConfPolling` in [`resource_inference_deployment_internal_test.go`](coreweave/inference/resource_inference_deployment_internal_test.go) check production defaults and the override. | None. | No known gap. |
 | Validators (`internal/validators`) | Go: [`deprecated_enum_test.go`](internal/validators/deprecated_enum_test.go). | None. | No known gap. |
 | Test harness (`internal/testutil`, root `acceptance_*_test.go`) | Go: [`sweepers_test.go`](internal/testutil/sweepers_test.go) covers sweeper runtime, age guard, dry run and concurrency. [`acceptance_conventions_test.go`](acceptance_conventions_test.go) and [`acceptance_prefixes_test.go`](acceptance_prefixes_test.go) cover naming and prefix conventions. | Sweeps run before each live suite. | Not user-visible. Keep the sweep safeguards when retiring live cases. |
 
@@ -104,7 +112,7 @@ All Object Storage live tests use zone `US-EAST-04A`.
 
 | Resource | Covered on every PR | Live | Remaining risk and owner |
 | --- | --- | --- | --- |
-| `coreweave_object_storage_bucket` | TF: `TestObjectStoragePostCreateInvalidRegion` in [`resource_bucket_post_create_unit_test.go`](coreweave/object_storage/resource_bucket_post_create_unit_test.go) applies and destroys a bucket. Go: [`resource_bucket_create_unit_test.go`](coreweave/object_storage/resource_bucket_create_unit_test.go) covers ambiguous creates, reconciliation, propagation retries and identity retention on readiness timeout. [`resource_bucket_unit_test.go`](coreweave/object_storage/resource_bucket_unit_test.go) covers read retries and tags. | `TestBucketResource` in [`resource_bucket_test.go`](coreweave/object_storage/resource_bucket_test.go). | Tag updates, clearing, replacement and import are unverified on PRs. Remote tag drift and remote deletion are untested, because the live test changes tags only through Terraform and never deletes the bucket outside it. [CLDAPI-1066](https://coreweave.atlassian.net/browse/CLDAPI-1066). |
+| `coreweave_object_storage_bucket` | TF: `TestObjectStoragePostCreateInvalidRegion` in [`resource_bucket_post_create_integration_test.go`](coreweave/object_storage/resource_bucket_post_create_integration_test.go) applies and destroys a bucket. Go: [`resource_bucket_create_unit_test.go`](coreweave/object_storage/resource_bucket_create_unit_test.go) covers ambiguous creates, reconciliation, propagation retries and identity retention on readiness timeout. [`resource_bucket_unit_test.go`](coreweave/object_storage/resource_bucket_unit_test.go) covers read retries and tags. | `TestBucketResource` in [`resource_bucket_test.go`](coreweave/object_storage/resource_bucket_test.go). | Tag updates, clearing, replacement and import are unverified on PRs. Remote tag drift and remote deletion are untested, because the live test changes tags only through Terraform and never deletes the bucket outside it. [CLDAPI-1066](https://coreweave.atlassian.net/browse/CLDAPI-1066). |
 | `coreweave_object_storage_access_key` | TF: `TestAccessKeyTerraformLifecycle` and `TestAccessKeyTerraformImportReplacementNeedsDuration` in [`resource_access_key_unit_test.go`](coreweave/object_storage/resource_access_key_unit_test.go). Protocol: the same file covers lifecycle, read states, import, validation, failure retry and deleted records. | `TestAccAccessKeyResource` in [`resource_access_key_test.go`](coreweave/object_storage/resource_access_key_test.go). | No local gap. Credit this coverage in [CLDAPI-1082](https://coreweave.atlassian.net/browse/CLDAPI-1082). |
 | `coreweave_object_storage_organization_access_policy` | Go: `TestOrganizationAccessPolicySchema` and `TestOrganizationAccessPolicyTestNames` in [`resource_organization_access_policy_test.go`](coreweave/object_storage/resource_organization_access_policy_test.go). | `TestOrganizationAccessPolicyResource` in the same file. | No local request or lifecycle test. Policy edits, lookup by name, import, deletion and denied calls are unverified on PRs. [CLDAPI-1072](https://coreweave.atlassian.net/browse/CLDAPI-1072). |
 | `coreweave_object_storage_bucket_lifecycle_configuration` | Go: [`resource_bucket_lifecycle_configuration_unit_test.go`](coreweave/object_storage/resource_bucket_lifecycle_configuration_unit_test.go) covers legacy prefix rules. [`resource_bucket_lifecycle_inventory_convergence_unit_test.go`](coreweave/object_storage/resource_bucket_lifecycle_inventory_convergence_unit_test.go) covers convergence retries. No TF test. | `TestBucketLifecycleConfiguration` and `TestBucketLifecycleConfiguration_MultiRule` in [`resource_bucket_lifecycle_configuration_test.go`](coreweave/object_storage/resource_bucket_lifecycle_configuration_test.go). | Apply, rule edits and removal, import, remote changes and destroy are unverified on PRs. [CLDAPI-1068](https://coreweave.atlassian.net/browse/CLDAPI-1068). |

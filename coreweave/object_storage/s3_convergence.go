@@ -31,22 +31,6 @@ type s3PhaseOptions struct {
 	now   func() time.Time
 	delay func(attempt int) time.Duration
 	wait  func(context.Context, time.Duration) error
-	// confirmationDelay is the minimum wait before a readback confirms a
-	// match.
-	confirmationDelay time.Duration
-}
-
-// s3PhaseOptionsFor returns phase options that follow polling. The zero
-// Polling keeps the production backoff and confirmation delay.
-func s3PhaseOptionsFor(polling coreweave.Polling) s3PhaseOptions {
-	if polling.Interval <= 0 {
-		return s3PhaseOptions{}
-	}
-
-	return s3PhaseOptions{
-		delay:             func(int) time.Duration { return polling.Interval },
-		confirmationDelay: polling.Interval,
-	}
 }
 
 func (options s3PhaseOptions) withDefaults() s3PhaseOptions {
@@ -58,9 +42,6 @@ func (options s3PhaseOptions) withDefaults() s3PhaseOptions {
 	}
 	if options.wait == nil {
 		options.wait = waitForS3Backoff
-	}
-	if options.confirmationDelay <= 0 {
-		options.confirmationDelay = bucketReadbackConfirmationDelay
 	}
 	return options
 }
@@ -168,8 +149,8 @@ func runBucketReadbackPhase(
 	waitingForConfirmation := false
 	options.delay = func(attempt int) time.Duration {
 		delay := baseDelay(attempt)
-		if waitingForConfirmation && delay < options.confirmationDelay {
-			return options.confirmationDelay
+		if waitingForConfirmation && delay < bucketReadbackConfirmationDelay {
+			return bucketReadbackConfirmationDelay
 		}
 		return delay
 	}

@@ -49,10 +49,12 @@ func NewBucketResource() resource.Resource {
 
 // BucketResource defines the resource implementation.
 type BucketResource struct {
-	client                   *coreweave.Client
-	s3ClientForZone          func(context.Context, string) (*s3.Client, error)
-	polling                  coreweave.Polling
-	bucketPropagationOptions s3PhaseOptions
+	client            *coreweave.Client
+	s3ClientForZone   func(context.Context, string) (*s3.Client, error)
+	postCreateOptions s3PhaseOptions
+	// pollInterval overrides defaultBucketPollInterval when positive. Only
+	// tests set it.
+	pollInterval time.Duration
 }
 
 type BucketResourceModel struct {
@@ -109,8 +111,6 @@ func (b *BucketResource) Configure(_ context.Context, req resource.ConfigureRequ
 	}
 
 	b.client = client
-	b.polling = client.Polling
-	b.bucketPropagationOptions = s3PhaseOptionsFor(client.Polling)
 }
 
 func (b *BucketResource) getS3Client(ctx context.Context, zone string) (*s3.Client, error) {
@@ -251,10 +251,16 @@ func withBucketReadRetry(options *s3.Options) {
 	)
 }
 
-// pollInterval is how often the bucket resource polls HeadBucket and bucket
-// tags.
-func (b *BucketResource) pollInterval() time.Duration {
-	return b.polling.IntervalOr(5 * time.Second)
+// defaultBucketPollInterval is how often the bucket resource polls HeadBucket
+// and bucket tags.
+const defaultBucketPollInterval = 5 * time.Second
+
+func (b *BucketResource) bucketPollInterval() time.Duration {
+	if b.pollInterval > 0 {
+		return b.pollInterval
+	}
+
+	return defaultBucketPollInterval
 }
 
 // waitForBucket polls HeadBucket every 'interval' until the bucket
@@ -376,7 +382,7 @@ func (b *BucketResource) Create(ctx context.Context, req resource.CreateRequest,
 		return
 	}
 
-	err = createBucketSafely(ctx, s3Client, data.Name.ValueString(), data.Zone.ValueString(), b.bucketPropagationOptions)
+	err = createBucketSafely(ctx, s3Client, data.Name.ValueString(), data.Zone.ValueString())
 	if err != nil {
 		var alreadyExistsErr *bucketAlreadyExistsError
 		if !errors.As(err, &alreadyExistsErr) {
@@ -424,7 +430,7 @@ func (b *BucketResource) Create(ctx context.Context, req resource.CreateRequest,
 		data.Zone.ValueString(),
 		tags,
 		applyTags,
-		b.bucketPropagationOptions,
+		b.postCreateOptions,
 	); err != nil {
 		resp.Diagnostics.AddError("Bucket post-create reconciliation failed", err.Error())
 		return
@@ -545,7 +551,7 @@ func (b *BucketResource) Update(ctx context.Context, req resource.UpdateRequest,
 			return
 		}
 
-		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), tags, b.pollInterval()); err != nil {
+		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), tags, b.bucketPollInterval()); err != nil {
 			handleS3Error(err, &resp.Diagnostics, data.Name.ValueString())
 			return
 		}
@@ -558,7 +564,7 @@ func (b *BucketResource) Update(ctx context.Context, req resource.UpdateRequest,
 			return
 		}
 
-		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), []s3types.Tag{}, b.pollInterval()); err != nil {
+		if err := waitForBucketTags(ctx, s3Client, data.Name.ValueString(), []s3types.Tag{}, b.bucketPollInterval()); err != nil {
 			handleS3Error(err, &resp.Diagnostics, data.Name.ValueString())
 			return
 		}
@@ -585,13 +591,13 @@ func (b *BucketResource) Delete(ctx context.Context, req resource.DeleteRequest,
 		return
 	}
 
-	if err := deleteBucketWithRetry(ctx, s3Client, data.Name.ValueString(), data.Zone.ValueString(), b.bucketPropagationOptions); err != nil {
+	if err := deleteBucketWithRetry(ctx, s3Client, data.Name.ValueString(), data.Zone.ValueString(), s3PhaseOptions{}); err != nil {
 		resp.Diagnostics.AddError("Bucket deletion failed", err.Error())
 		return
 	}
 
 	// wait for bucket to fully finish deleting
-	if err := waitForBucket(ctx, s3Client, data.Name.ValueString(), false, b.pollInterval()); err != nil {
+	if err := waitForBucket(ctx, s3Client, data.Name.ValueString(), false, b.bucketPollInterval()); err != nil {
 		handleS3Error(err, &resp.Diagnostics, data.Name.ValueString())
 		return
 	}
