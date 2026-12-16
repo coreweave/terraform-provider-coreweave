@@ -295,6 +295,30 @@ func TestMustRenderBucketResourceWithEmptyTags(t *testing.T) {
 	}
 }
 
+// The production interval is spelled out here on purpose, so a change to
+// defaultBucketPollInterval has to be made in the test as well.
+func TestBucketPollInterval(t *testing.T) {
+	t.Parallel()
+
+	for name, test := range map[string]struct {
+		pollInterval time.Duration
+		want         time.Duration
+	}{
+		"zero uses the production interval":     {pollInterval: 0, want: 5 * time.Second},
+		"negative uses the production interval": {pollInterval: -time.Second, want: 5 * time.Second},
+		"positive overrides the interval":       {pollInterval: 10 * time.Millisecond, want: 10 * time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			resource := &BucketResource{pollInterval: test.pollInterval}
+			if got := resource.bucketPollInterval(); got != test.want {
+				t.Fatalf("bucketPollInterval() = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
 func stringPointer(value string) *string {
 	return &value
 }
