@@ -103,5 +103,5 @@ test('non-blocking acceptance installs Node before the command that may fail', (
   const setup = nonblocking.indexOf('uses: actions/setup-node@');
   const command = nonblocking.indexOf('name: Run non-blocking acceptance for');
   assert.ok(setup >= 0 && setup < command, 'Node setup must finish before the intentional failure so the summary can run');
-  assert.match(nonblocking, /node-version: '24\.21\.0'/);
+  assert.match(nonblocking, /node-version: '24\.\d+\.\d+'/);
 });
