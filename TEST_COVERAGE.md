@@ -45,7 +45,8 @@ Start from one of these worked examples:
 
 ### Timing in local tests
 
-Production code has no test-only timing setting.
+Production code has no shared or global test-only timing setting.
+The only timing hooks are per-resource fields that tests set, and only Object Storage has them.
 Pick the tool by test type:
 
 * **Go tests of polling logic** use `testing/synctest`.
