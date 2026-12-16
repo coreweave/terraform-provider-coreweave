@@ -46,7 +46,7 @@ Start from one of these worked examples:
 ### Timing in local tests
 
 Production code has no shared or global test-only timing setting.
-The only timing hooks are per-resource fields that tests set, and only Object Storage has them.
+Object Storage and [IAM](coreweave/iam/resource_service_account_integration_test.go) use test-only provider wrappers to adjust timing on individual resources.
 Pick the tool by test type:
 
 * **Go tests of polling logic** use `testing/synctest`.
@@ -191,7 +191,7 @@ Several of them loop over both child resources, `access_configuration` and `life
 ## Live acceptance baseline
 
 Ordinary PRs run zero QA jobs.
-Release PRs run every suite in the order `caller_identity`, `cks`, `networking`, `object_storage`, `inference`, `container_registry` and `iam`.
+Release PRs select all seven suites for parallel execution in the [release acceptance matrix](.github/workflows/release-acceptance.yml).
 
 ### Cases, steps and resource operations
 
