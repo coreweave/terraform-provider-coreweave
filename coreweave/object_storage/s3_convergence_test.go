@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/aws/smithy-go"
@@ -15,6 +16,7 @@ const (
 	testConvergenceBucket            = "target"
 	testAccessDeniedCode             = "AccessDenied"
 	testBucketPolicyApplicationPhase = "bucket policy application"
+	testReadbackPhase                = "test readback"
 )
 
 func TestIsBucketSubresourceMutationRetryableS3Error(t *testing.T) {
@@ -130,7 +132,7 @@ func TestRunBucketReadbackPhaseUsesStableConvergence(t *testing.T) {
 			waits := 0
 			err := runBucketReadbackPhase(
 				t.Context(),
-				s3PhaseMetadata{phase: "test readback", bucket: testConvergenceBucket},
+				s3PhaseMetadata{phase: testReadbackPhase, bucket: testConvergenceBucket},
 				immediateS3PhaseOptions(&waits),
 				func(context.Context) (bool, error) {
 					if calls >= len(test.samples) {
@@ -151,6 +153,35 @@ func TestRunBucketReadbackPhaseUsesStableConvergence(t *testing.T) {
 	}
 }
 
+// TestRunBucketReadbackPhaseProductionConfirmationDelay runs readback with its
+// production options on a testing/synctest fake clock. A first match must be
+// confirmed by a second read five seconds later.
+func TestRunBucketReadbackPhaseProductionConfirmationDelay(t *testing.T) {
+	t.Parallel()
+
+	synctest.Test(t, func(t *testing.T) {
+		var calls []time.Time
+		err := runBucketReadbackPhase(
+			t.Context(),
+			s3PhaseMetadata{phase: testReadbackPhase, bucket: testConvergenceBucket},
+			s3PhaseOptions{},
+			func(context.Context) (bool, error) {
+				calls = append(calls, time.Now())
+				return true, nil
+			},
+		)
+		if err != nil {
+			t.Fatalf("runBucketReadbackPhase() error = %v", err)
+		}
+		if len(calls) != 2 {
+			t.Fatalf("readback calls = %d, want 2", len(calls))
+		}
+		if got := calls[1].Sub(calls[0]); got != 5*time.Second {
+			t.Fatalf("time between matching readbacks = %v, want 5s", got)
+		}
+	})
+}
+
 func TestRunBucketReadbackPhaseTriesImmediatelyAndSpansConfirmationWindow(t *testing.T) {
 	t.Parallel()
 
@@ -158,7 +189,7 @@ func TestRunBucketReadbackPhaseTriesImmediatelyAndSpansConfirmationWindow(t *tes
 	waits := []time.Duration{}
 	err := runBucketReadbackPhase(
 		t.Context(),
-		s3PhaseMetadata{phase: "test readback", bucket: testConvergenceBucket},
+		s3PhaseMetadata{phase: testReadbackPhase, bucket: testConvergenceBucket},
 		s3PhaseOptions{
 			now:   time.Now,
 			delay: func(int) time.Duration { return 0 },
