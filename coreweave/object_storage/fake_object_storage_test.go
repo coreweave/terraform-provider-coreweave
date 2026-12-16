@@ -160,13 +160,23 @@ func newFakeObjectStorage(t *testing.T, zone string) *fakeObjectStorage {
 		failures: map[string][]fakeS3Error{},
 	}
 
-	mux := http.NewServeMux()
+	rpcMux := http.NewServeMux()
 	rpcServer := connect.NewServer()
 	cwobjectv1connect.RegisterCWObjectHandler(rpcServer, fake)
-	connecthttp.Mount(mux, rpcServer, connecthttp.WithReadMaxBytes(0))
-	mux.HandleFunc("/", fake.serveS3)
+	connecthttp.Mount(rpcMux, rpcServer, connecthttp.WithReadMaxBytes(0))
 
-	server := httptest.NewServer(mux)
+	// http.ServeMux cleans the path and redirects before its handler runs, so
+	// "/bucket//" would reach the fake as the bucket request "/bucket/". Only
+	// Connect requests go through the mux. S3 requests reach serveS3 with the
+	// path the client sent.
+	rpcPrefix := "/" + cwobjectv1connect.CWObjectName + "/"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, rpcPrefix) {
+			rpcMux.ServeHTTP(w, r)
+			return
+		}
+		fake.serveS3(w, r)
+	}))
 	t.Cleanup(server.Close)
 	t.Cleanup(func() { t.Logf("fake S3 requests: %s", fake.summary()) })
 	fake.URL = server.URL
@@ -494,12 +504,15 @@ func TestFakeObjectStorageRejectsUnsupportedOperationsFirst(t *testing.T) {
 		t.Errorf("CreateBucket requests = %d after an object write, want 0", got)
 	}
 
-	// An object key made only of a slash is still an object write.
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket/%2F", "data"); got != http.StatusNotImplemented {
-		t.Errorf("PUT /bucket/%%2F status = %d, want %d", got, http.StatusNotImplemented)
+	// An object key made only of slashes is still an object write, whether
+	// the client escapes the slash or sends it as it is.
+	for _, path := range []string{"/bucket/%2F", "/bucket//", "/bucket///"} {
+		if got := fakeS3Status(t, fake, http.MethodPut, path, "data"); got != http.StatusNotImplemented {
+			t.Errorf("PUT %s status = %d, want %d", path, got, http.StatusNotImplemented)
+		}
 	}
 	if got := fake.count(opCreateBucket); got != 0 {
-		t.Errorf("CreateBucket requests = %d after a slash-only object write, want 0", got)
+		t.Errorf("CreateBucket requests = %d after slash-only object writes, want 0", got)
 	}
 }
 
