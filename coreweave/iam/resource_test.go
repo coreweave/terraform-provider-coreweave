@@ -104,6 +104,52 @@ func TestReadBackCreated(t *testing.T) {
 		assert.ErrorIs(t, err, context.DeadlineExceeded)
 		assert.ErrorContains(t, err, "access policy could not be read back within 5ms")
 	})
+
+	t.Run("retries visible accounts until ready", func(t *testing.T) {
+		t.Parallel()
+		calls := 0
+		account, err := readBackServiceAccount(t.Context(), createReadBackPolicy{
+			timeout: 100 * time.Millisecond, initialDelay: time.Millisecond, maxDelay: 2 * time.Millisecond,
+		}, func(context.Context) (*directoryv1alpha.ServiceAccount, error) {
+			calls++
+			return &directoryv1alpha.ServiceAccount{Active: proto.Bool(calls >= 3)}, nil
+		}, func(account *directoryv1alpha.ServiceAccount) bool {
+			return account != nil && account.GetActive()
+		})
+		require.NoError(t, err)
+		require.True(t, account.GetActive())
+		assert.Equal(t, 3, calls)
+	})
+
+	t.Run("returns the last visible account at timeout", func(t *testing.T) {
+		t.Parallel()
+		account, err := readBackServiceAccount(t.Context(), createReadBackPolicy{
+			timeout: 10 * time.Millisecond, initialDelay: time.Millisecond, maxDelay: 2 * time.Millisecond,
+		}, func(context.Context) (*directoryv1alpha.ServiceAccount, error) {
+			return &directoryv1alpha.ServiceAccount{Active: proto.Bool(true)}, nil
+		}, func(account *directoryv1alpha.ServiceAccount) bool {
+			return account != nil && !account.GetActive()
+		})
+		require.NoError(t, err)
+		require.NotNil(t, account)
+		assert.True(t, account.GetActive())
+	})
+
+	t.Run("parent cancellation does not return a stale account", func(t *testing.T) {
+		t.Parallel()
+		ctx, cancel := context.WithCancel(t.Context())
+		account, err := readBackServiceAccount(ctx, createReadBackPolicy{
+			timeout: 30 * time.Second, initialDelay: time.Millisecond, maxDelay: 2 * time.Millisecond,
+		}, func(context.Context) (*directoryv1alpha.ServiceAccount, error) {
+			cancel()
+			return &directoryv1alpha.ServiceAccount{Active: proto.Bool(true)}, nil
+		}, func(account *directoryv1alpha.ServiceAccount) bool {
+			return account != nil && !account.GetActive()
+		})
+		require.Error(t, err)
+		assert.Nil(t, account)
+		assert.ErrorIs(t, err, context.Canceled)
+	})
 }
 
 func TestResourceSchemas(t *testing.T) {
@@ -119,7 +165,7 @@ func TestResourceSchemas(t *testing.T) {
 			resource: NewServiceAccountResource(),
 			required: []string{"id", "organization_id"},
 			computed: []string{"name", "uid", "creator", "system_managed", "active", "created_at", "updated_at"},
-			optional: []string{"display_name"},
+			optional: []string{"display_name", "active"},
 		},
 	}
 
@@ -149,7 +195,7 @@ func TestResourceSchemas(t *testing.T) {
 	systemManaged := response.Schema.Attributes["system_managed"].(resourceschema.BoolAttribute)
 	assert.Len(t, systemManaged.PlanModifiers, 1)
 	active := response.Schema.Attributes["active"].(resourceschema.BoolAttribute)
-	assert.Empty(t, active.PlanModifiers)
+	assert.Len(t, active.PlanModifiers, 1)
 }
 
 func TestServiceAccountMetadataUsesIAMNamespace(t *testing.T) {
@@ -209,6 +255,21 @@ func TestServiceAccountSetFromProtoPreservesAbsentUpdateTime(t *testing.T) {
 	var model ServiceAccountResourceModel
 	require.NoError(t, model.setFromProto(account))
 	assert.True(t, model.UpdatedAt.IsNull())
+}
+
+func TestServiceAccountSetFromProtoPreservesAbsentActive(t *testing.T) {
+	t.Parallel()
+	account := &directoryv1alpha.ServiceAccount{
+		Name: "organizations/a1b2c3/serviceAccounts/ci-agent",
+		Uid:  proto.String("8d39f431-715c-4c6c-916a-849292f97920"),
+	}
+	var model ServiceAccountResourceModel
+	require.NoError(t, model.setFromProto(account))
+	assert.True(t, model.Active.IsNull())
+
+	unknown := ServiceAccountResourceModel{Active: types.BoolUnknown()}
+	require.NoError(t, unknown.fillUnknownFromProto(account))
+	assert.True(t, unknown.Active.IsNull())
 }
 
 func TestServiceAccountFillUnknownFromProtoPreservesKnownValues(t *testing.T) {
