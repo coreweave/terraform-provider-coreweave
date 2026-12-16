@@ -19,6 +19,20 @@ Check the Live column, and read the live test before retiring it.
 | **Go** | The test calls Go functions directly, such as request builders, state mappers, validators and retry logic. | Every PR |
 | **Live** | Terraform runs against deployed QA services and creates real resources. These tests skip unless `TF_ACC` is set. | Release PRs only |
 
+### Test file names
+
+Name a test file by the type of test it holds:
+
+| File name | Test type |
+| --- | --- |
+| `*_integration_test.go` | TF |
+| `*_unit_test.go` | Go and Protocol |
+| `*_test.go` with neither suffix | Live |
+
+If a file mixes types, move the TF tests into an `*_integration_test.go` file.
+Some older files don't follow this rule yet.
+Use it for new files, and rename an older file when you change it.
+
 ## Writing a local TF test
 
 Start from one of these worked examples:
