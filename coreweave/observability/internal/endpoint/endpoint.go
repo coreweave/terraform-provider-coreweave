@@ -29,9 +29,8 @@ import (
 )
 
 const (
-	// Default deadline for an endpoint CRUD operation. Readiness depends on the
-	// customer's destination accepting traffic, so operators can override this
-	// per resource through the `timeouts` attribute.
+	// EndpointTimeout is the default deadline for endpoint create, update, and
+	// delete. The resource's timeouts attribute can override it.
 	EndpointTimeout = 5 * time.Minute
 )
 
@@ -72,11 +71,8 @@ func CommonEndpointSchema(ctx context.Context) map[string]schema.Attribute {
 			Computed:            true,
 			CustomType:          timetypes.RFC3339Type{},
 		},
-		// state and state_message are observed, not desired: the server moves them
-		// independently of config (a healthy endpoint can go CONNECTED -> ERROR with
-		// no plan in sight). UseStateForUnknown() here would make the plan assert they
-		// cannot change, so Terraform would report a value it has no basis for. Leave
-		// them unpinned and let each plan show `(known after apply)`.
+		// The API supplies state and state_message after apply. Leave them unknown
+		// in the plan so Terraform can accept the status the API returns.
 		"state": schema.StringAttribute{
 			MarkdownDescription: fmt.Sprintf("The state of the forwarding endpoint. One of: %s.", coreweave.EnumMarkdownValues(typesv1beta1.ForwardingEndpointState_name, true)),
 			Computed:            true,
@@ -138,9 +134,8 @@ func PlanReplacesEndpoint(ctx context.Context, req resource.ModifyPlanRequest, d
 	return !priorSlug.Equal(plannedSlug), false
 }
 
-// CheckAddressChange refuses an address edit that would preserve the stored
-// credentials. The API requires them to be resent when the address changes;
-// preserving them leaves the endpoint unable to deliver.
+// CheckAddressChange rejects changing the endpoint address while keeping its
+// stored credentials. The API enforces the same rule.
 //
 // It defers while any input is unknown.
 func CheckAddressChange(ctx context.Context, req resource.ModifyPlanRequest, resp *resource.ModifyPlanResponse, address path.Path) {
@@ -203,7 +198,7 @@ func AddressChangeDiagnostics(address path.Path, addressChanged bool, in Credent
 //
 //	config block absent, state had one, server has them -> CLEAR (rejected for S3)
 //	config block absent                                 -> PRESERVE
-//	config block present, nothing managed or stored yet -> REPLACE
+//	config block present, prior block or stored credentials absent -> REPLACE
 //	config block present, counter changed               -> REPLACE
 //	config block present                                -> PRESERVE
 //
@@ -257,9 +252,7 @@ func pollForEndpointReady(ctx context.Context, client *coreweave.Client, ref *ty
 			endpoint := getResp.GetEndpoint()
 			status := endpoint.GetStatus()
 
-			// ERROR is terminal. Without this the poll treats it as an unrecognized
-			// state and the user gets "unexpected state" after the full timeout
-			// instead of the server's reason, now.
+			// Surface the server's status message when it reports ERROR.
 			if status.GetState() == typesv1beta1.ForwardingEndpointState_FORWARDING_ENDPOINT_STATE_ERROR {
 				return endpoint, status.GetState().String(), fmt.Errorf("endpoint %q entered state %s: %s",
 					ref.GetSlug(), status.GetState().String(), endpointStateMessage(status))
@@ -335,8 +328,8 @@ func UpdateEndpoint(ctx context.Context, client *coreweave.Client, req *clusterv
 	return updateResp.GetEndpoint(), diagnostics
 }
 
-// AwaitEndpointReady polls the endpoint to a terminal state and converts the
-// outcome into diagnostics.
+// AwaitEndpointReady polls GetEndpoint for the stored CONNECTED state and
+// converts errors to diagnostics.
 func AwaitEndpointReady(ctx context.Context, client *coreweave.Client, ref *typesv1beta1.ForwardingEndpointRef) (endpoint *typesv1beta1.ForwardingEndpoint, diagnostics diag.Diagnostics) {
 	endpoint, err := pollForEndpointReady(ctx, client, ref)
 	if err != nil {
@@ -349,11 +342,8 @@ func AwaitEndpointReady(ctx context.Context, client *coreweave.Client, ref *type
 
 // ValidateCredentialsVersion rejects a rotation counter with nothing to rotate.
 //
-// One-directional on purpose. RequiredTogether would also reject credentials
-// without a counter, which is the shape that means PRESERVE: the block stays in
-// config at its current values and nothing is resent. Only the reverse is
-// meaningless — a counter with no credentials silently does nothing, which is
-// exactly the silent no-op the attribute exists to make visible.
+// A credentials block can be valid without a counter. CredentialAction uses
+// prior state and the server's credential status to determine what to send.
 func ValidateCredentialsVersion(version types.Int64, credentialsPresent bool, diagnostics *diag.Diagnostics) {
 	if version.IsNull() || version.IsUnknown() || credentialsPresent {
 		return
@@ -393,13 +383,8 @@ func DeleteEndpointAndWait(ctx context.Context, client *coreweave.Client, ref *t
 		return fmt.Errorf("failed to delete endpoint %q: %w", ref.Slug, err)
 	}
 
-	// Poll until the endpoint is fully deleted.
-	//
-	// Every live state is Pending: we are waiting for the record to disappear,
-	// so how healthy it is on the way out is irrelevant. Listing only PENDING
-	// made the first poll fail with "unexpected state" whenever DeleteEndpoint
-	// returned before the server had moved the endpoint off CONNECTED.
-	// An empty Target plus a nil refresh result is what signals "it is gone".
+	// Keep polling while GetEndpoint returns a record, whatever its status.
+	// A not-found response completes the wait.
 	pollConf := retry.StateChangeConf{
 		Pending: []string{
 			typesv1beta1.ForwardingEndpointState_FORWARDING_ENDPOINT_STATE_UNSPECIFIED.String(),
