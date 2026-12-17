@@ -185,9 +185,11 @@ func AddressChangeDiagnostics(address path.Path, addressChanged bool, in Credent
 		return diagnostics
 	}
 
-	remedy := "Increment credentials_version, or revert the address."
+	remedy := "Provide the credentials for the new address in the credentials block and increment credentials_version so Terraform sends them. " +
+		"Revert the address change to keep using the stored credentials."
 	if !in.ConfigHasBlock {
-		remedy = "Add a credentials block, or revert the address."
+		remedy = "Add a credentials block with credentials for the new address. " +
+			"Revert the address change to keep using the stored credentials."
 	}
 	diagnostics.AddAttributeError(address, "Credentials must be updated when the address changes", remedy)
 	return diagnostics
