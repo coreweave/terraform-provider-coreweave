@@ -141,10 +141,7 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 					// req.Config: nothing about the credentials changed, so the request
 					// must carry PRESERVE and no credential payload.
 					//
-					// Changes region rather than display_name: UpdateEndpoint rejects
-					// any changed display_name as immutable. Region is confirmed
-					// mutable and, unlike uri, is not an input to the credential AAD,
-					// so the stored credentials stay decryptable.
+					// Region can change while the stored credentials remain valid.
 					TestName:     "update region only, credentials untouched",
 					ResourceName: resourceName,
 					Model: testfixture.With(baseModel, func(m *model.ForwardingEndpointS3) {
@@ -241,8 +238,6 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 					},
 				}),
 				createS3EndpointTestStep(t, s3EndpointTestStep{
-					// Was a display_name-only update until the server began rejecting
-					// that as immutable; region is the equivalent spec-only change.
 					TestName:     "spec-only update preserves credentials (PRESERVE)",
 					ResourceName: resourceName,
 					Model: testfixture.With(baseModel, func(m *model.ForwardingEndpointS3) {
