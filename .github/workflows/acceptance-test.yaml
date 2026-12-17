@@ -40,15 +40,17 @@ jobs:
       COREWEAVE_API_TOKEN: ${{ secrets.COREWEAVE_API_TOKEN }}
       TEST_ACC_SWEEP_TIMEOUT: ${{ inputs.suite == 'inference' && '105m' || '45m' }}
       TEST_ACC_SWEEP_ZONE: ${{ inputs.suite == 'object_storage' && 'US-EAST-04A' || inputs.suite == 'inference' && 'RNO2A' || 'US-LAB-01A' }}
+      TEST_ACC_SWEEP_ORGANIZATION_ID: ${{ vars.TEST_ACC_SWEEP_ORGANIZATION_ID }}
+      TEST_ACC_SWEEP_PRINCIPAL_ID: ${{ vars.TEST_ACC_SWEEP_PRINCIPAL_ID }}
       COREWEAVE_CONTAINER_REGISTRY_TEST_ZONE: ${{ inputs.suite == 'container_registry' && 'US-LAB-01A' || '' }}
       COREWEAVE_CONTAINER_REGISTRY_TEST_PREFIX: ${{ inputs.suite == 'container_registry' && (vars.COREWEAVE_CONTAINER_REGISTRY_TEST_PREFIX || 'q-tfacc-cr-') || '' }}
     steps:
       - &current-pr
         name: Verify current PR revision
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
-        env:
+        env: &current-pr-env
           PR_NUMBER: ${{ inputs.pr-number }}
-        with:
+        with: &current-pr-check
           script: |
             const branch = 'release-please--branches--main';
             const prNumber = Number(process.env.PR_NUMBER);
@@ -77,6 +79,16 @@ jobs:
 
       - name: Sweep ${{ inputs.suite }} resources
         run: make testacc-sweep SUITES='${{ inputs.suite }}'
+
+      - name: Verify current PR revision before sweeping replacement buckets
+        if: ${{ inputs.suite == 'object_storage' }}
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env: *current-pr-env
+        with: *current-pr-check
+
+      - name: Sweep replacement buckets in US-EAST-02A
+        if: ${{ inputs.suite == 'object_storage' }}
+        run: make testacc-sweep SUITES=object_storage TEST_ACC_SWEEP_ZONE=US-EAST-02A TEST_ACC_SWEEP_RUN=coreweave_object_storage_bucket
 
   test:
     runs-on: cw-static-pub-x64-4c

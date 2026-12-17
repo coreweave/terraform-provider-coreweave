@@ -31,6 +31,7 @@ type fakeRegistry struct {
 	uncertainAccess         bool
 	client.UnimplementedRegistryServiceHandler
 	mu                                  sync.Mutex
+	namespaceLists                      int
 	namespace                           *api.RegistryNamespace
 	access                              *api.RegistryAccessConfiguration
 	lifecycle                           *api.RegistryLifecyclePolicy
@@ -268,6 +269,7 @@ type harness struct {
 	typ      tftypes.Type
 	name     string
 	fake     *fakeRegistry
+	mux      *http.ServeMux
 	computed map[string]bool
 }
 
@@ -315,7 +317,7 @@ func newHarness(t *testing.T, kind string) *harness {
 	name := "coreweave_container_registry_" + kind
 	rs := s.ResourceSchemas[name]
 	require.NotNil(t, rs)
-	h := &harness{t: t, server: server, typ: rs.ValueType(), name: name, fake: f, computed: map[string]bool{}}
+	h := &harness{t: t, server: server, typ: rs.ValueType(), name: name, fake: f, mux: mux, computed: map[string]bool{}}
 	for _, a := range rs.Block.Attributes {
 		h.computed[a.Name] = a.Computed
 	}
@@ -689,6 +691,7 @@ func TestPolicyOmissionClearsOwnedContent(t *testing.T) {
 func (f *fakeRegistry) ListRegistryNamespaces(context.Context, *api.ListRegistryNamespacesRequest) (*api.ListRegistryNamespacesResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.namespaceLists++
 	res := &api.ListRegistryNamespacesResponse{}
 	if f.namespace != nil {
 		res.RegistryNamespaces = []*api.RegistryNamespace{proto.Clone(f.namespace).(*api.RegistryNamespace)}

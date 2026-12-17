@@ -11,7 +11,6 @@ import (
 	directoryv1alpha "buf.build/gen/go/coreweave/directory/protocolbuffers/go/coreweave/directory/v1alpha"
 	"connectrpc.com/connect/v2"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
-	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/stretchr/testify/assert"
@@ -110,14 +109,9 @@ func sweepAccessPolicies(_ string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), accessPolicySweepTimeout)
 	defer cancel()
 
-	testutil.SetEnvDefaults()
-	client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+	client, identity, err := testutil.NewSweepClient(ctx)
 	if err != nil {
-		return fmt.Errorf("build client: %w", err)
-	}
-	identity, err := client.GetCallerIdentity(ctx)
-	if err != nil {
-		return fmt.Errorf("get caller identity: %w", err)
+		return err
 	}
 	parent := "organizations/" + identity.OrganizationID
 	return testutil.Sweep(ctx, runtime, newAccessPolicySweepConfig(client.Directory, parent))

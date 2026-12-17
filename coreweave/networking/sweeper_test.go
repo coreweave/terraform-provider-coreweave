@@ -3,7 +3,6 @@ package networking_test
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -44,10 +43,9 @@ func newNetworkingVPCSweeper() *resource.Sweeper {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 			defer cancel()
 
-			testutil.SetEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
+			client, _, err := testutil.NewSweepClient(ctx)
 			if err != nil {
-				return fmt.Errorf("build client: %w", err)
+				return err
 			}
 			config, err := vpcsweeper.New(client, vpcsweeper.Config{Prefix: AcceptanceTestPrefix, Zone: zone})
 			if err != nil {

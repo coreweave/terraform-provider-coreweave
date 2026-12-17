@@ -49,15 +49,24 @@ Use the suite's existing name generator and a random suffix. The general accepta
 | IAM service account | `tf-acc-sa-` |
 | IAM access policy | `tf-acc-ap-` |
 
-Caller identity creates no resources and registers no sweeper. IAM resources are organization-scoped and do not use a zone. CKS, networking, caller identity, and container registry share `US-LAB-01A` under separate suite locks. Object storage uses `US-EAST-04A`. Inference uses `RNO2A`.
+Caller identity creates no resources and registers no sweeper. IAM resources are organization-scoped and do not use a zone. CKS, networking, caller identity, and container registry share `US-LAB-01A` under separate suite locks. CI sweeps object storage in `US-EAST-04A`, then sweeps only buckets in the replacement test's second zone, `US-EAST-02A`. Inference uses `RNO2A`.
 
 The repository prefix test compares prefixes only among sweepers that delete the same resource type. CKS clusters can use `test-acc-` because the VPC and inference sweepers delete different resource types. CKS and networking VPC sweepers use distinct, non-overlapping prefixes. No same-type overlap exceptions are needed. Registry prefix overrides still need review for isolation.
 
-Acceptance harness cleanup runs for each test. Sweepers remove leftovers from earlier runs. Preview a sweep before running it:
+Acceptance harness cleanup runs for each test. Sweepers remove leftovers from earlier runs. Before listing resources, each sweeper checks the caller's organization and principal against the IDs designated for cleanup. Dry runs use the same check. Configure the two IDs as `QA` GitHub environment variables for CI. For local sweeps, use the IDs supplied by the test organization owner.
 
 ```sh
+export TEST_ACC_SWEEP_ORGANIZATION_ID='<designated organization ID>'
+export TEST_ACC_SWEEP_PRINCIPAL_ID='<designated principal ID>'
 make testacc-sweep SUITES=cks SWEEP_DRY_RUN=true
 make testacc-sweep SUITES=cks
+```
+
+To preview object-storage cleanup in both fixture zones, run the same sweeper selections as CI.
+
+```sh
+make testacc-sweep SUITES=object_storage TEST_ACC_SWEEP_ZONE=US-EAST-04A SWEEP_DRY_RUN=true
+make testacc-sweep SUITES=object_storage TEST_ACC_SWEEP_ZONE=US-EAST-02A TEST_ACC_SWEEP_RUN=coreweave_object_storage_bucket SWEEP_DRY_RUN=true
 ```
 
 `TEST_ACC_SWEEP_ZONE` defaults to `US-LAB-01A`. Use the suite's zone for other suites. Sweep parallelism defaults to `4` and the command timeout to `45m`. Override them with `TEST_ACC_SWEEP_PARALLEL` and `TEST_ACC_SWEEP_TIMEOUT`. CI gives the inference sweep `105m`.

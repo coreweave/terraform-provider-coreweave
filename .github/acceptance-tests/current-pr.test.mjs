@@ -37,9 +37,9 @@ test('the reusable QA workflow receives the PR number and reports on the pushed 
   assert.doesNotMatch(workflow, /context\.payload\.pull_request/);
 });
 
-test('all QA jobs guard checkout of the pushed SHA and the resource command', () => {
+test('all QA jobs guard checkout of the pushed SHA and every resource command', () => {
   const sections = workflow.split(/^  (?=[a-z][a-z-]*:\n)/m);
-  const isGuard = step => /^(?:&current-pr\n|\*current-pr\n)/.test(step);
+  const isGuard = step => /^(?:&current-pr\n|\*current-pr\n)/.test(step) || step.includes('with: *current-pr-check');
   for (const id of ['sweep', 'test', 'nonblocking']) {
     const section = sections.find(part => part.startsWith(`${id}:\n`));
     assert.ok(section, `${id} job exists`);
@@ -49,8 +49,14 @@ test('all QA jobs guard checkout of the pushed SHA and the resource command', ()
     assert.match(steps[1], /^uses: actions\/checkout@/);
     assert.match(steps[1], /ref: \$\{\{ github\.sha \}\}/);
     assert.match(steps[1], /persist-credentials: false/);
-    const command = steps.findIndex(step => step.includes(id === 'sweep' ? 'make testacc-sweep' : id === 'nonblocking' ? 'make testacc-nonblocking' : 'make testacc SUITES='));
-    assert.ok(command > 0 && isGuard(steps[command - 1]), `${id}: guard immediately before QA command`);
+    const target = id === 'sweep' ? 'make testacc-sweep' : id === 'nonblocking' ? 'make testacc-nonblocking' : 'make testacc SUITES=';
+    const commands = steps.filter(step => step.includes(target));
+    assert.ok(commands.length, `${id}: resource command exists`);
+    for (const command of commands) {
+      const guard = steps[steps.indexOf(command) - 1];
+      assert.ok(guard && isGuard(guard), `${id}: guard immediately before each QA command`);
+      assert.equal(guard.match(/^        if: .*$/m)?.[0], command.match(/^        if: .*$/m)?.[0]);
+    }
   }
 });
 
