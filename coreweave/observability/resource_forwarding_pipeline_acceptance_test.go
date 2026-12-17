@@ -27,7 +27,7 @@ import (
 // TestForwardingPipelineAcceptance runs the pipeline cases against a live API.
 // They need an organization whose registered clusters are lab-only, and they run
 // serially; both constraints are explained on TestForwardingPipeline in
-// resource_forwarding_pipeline_test.go, the umbrella this suite shares a prefix
+// resource_forwarding_pipeline_unit_test.go, the umbrella this suite shares a prefix
 // with.
 func TestForwardingPipelineAcceptance(t *testing.T) {
 	t.Parallel()

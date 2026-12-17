@@ -120,7 +120,7 @@ func (r *ResourceForwardingPipeline) Schema(ctx context.Context, req resource.Sc
 				MarkdownDescription: "The slug of the forwarding endpoint to send data to. Changing it repoints the pipeline in place.",
 				Required:            true,
 				Validators: []validator.String{
-					stringvalidator.LengthBetween(validation.SlugMinLength, endpointSlugMaxLength),
+					stringvalidator.LengthBetween(validation.SlugMinLength, validation.EndpointSlugMaxLength),
 					stringvalidator.RegexMatches(validation.SlugPattern, validation.SlugPatternDetail),
 				},
 			},

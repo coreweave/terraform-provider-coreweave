@@ -27,6 +27,7 @@ var (
 	pipelineResourceName string = testfixture.ResourceName(observability.NewForwardingPipelineResource())
 )
 
+// Real stream slugs for testing - these exist in the test environment
 var (
 	metricsStreams = []string{
 		"metrics-customer-cluster",
