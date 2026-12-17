@@ -188,11 +188,8 @@ func TestCarriesCredentialPayload(t *testing.T) {
 	assert.False(t, endpoint.CarriesCredentialPayload(clusterv1beta1.UpdateEndpointRequest_CREDENTIAL_ACTION_CLEAR))
 }
 
-// TestValidateCredentialsVersion pins the validator's one-directional rule.
-// A counter without credentials is the dangerous shape: credentialAction reads
-// the absent block as CLEAR, so the apply strips the endpoint's auth instead of
-// rotating it. The reverse — credentials with no counter — is PRESERVE and
-// legitimate, so it must not error.
+// TestValidateCredentialsVersion checks that a counter requires credentials
+// and that a credentials block can omit the counter.
 func TestValidateCredentialsVersion(t *testing.T) {
 	t.Parallel()
 
