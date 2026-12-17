@@ -3,18 +3,24 @@
 page_title: "coreweave_observability_telemetry_relay_endpoint_s3 Resource - coreweave"
 subcategory: ""
 description: |-
-  CoreWeave Telemetry Relay S3 forwarding endpoint. Forwards telemetry data to an S3-compatible bucket.
+  CoreWeave Telemetry Relay Amazon S3 forwarding endpoint.
+  Import an existing slug before managing it. Avoid concurrent creates with the same slug. The API can return an existing object, and the provider cannot distinguish identical configurations. Credential values are never returned and cannot distinguish otherwise identical endpoints.
+  Endpoint changes propagate to enabled pipelines asynchronously. Check connector health before changing a dependent pipeline. Overlapping updates can share a reconciliation and report success before the new configuration is in effect.
   Rotating credentials
-  Credential attributes are write-only: Terraform sends them on apply but never stores them, so they are null in both plan and state and changing one cannot produce a diff on its own. Use credentials_version to signal a rotation — increment it in the same apply that changes a credential value, and the new credentials are sent. Change a credential without incrementing it and the apply is a silent no-op: the previously stored credentials stay in place. S3 endpoints require credentials, so they cannot be removed once set; leaving the block unchanged preserves them.
+  Write-only credentials require Terraform 1.11 or later. Terraform does not store their values. Increment credentials_version whenever you change a secret. A secret change alone produces no plan, and the provider cannot detect a different secret stored outside Terraform. S3 credentials are required and cannot be cleared. On replacement the service checks bucket access with HeadBucket before storing the new credentials.
 ---
 
 # coreweave_observability_telemetry_relay_endpoint_s3 (Resource)
 
-CoreWeave Telemetry Relay S3 forwarding endpoint. Forwards telemetry data to an S3-compatible bucket.
+CoreWeave Telemetry Relay Amazon S3 forwarding endpoint.
+
+Import an existing slug before managing it. Avoid concurrent creates with the same slug. The API can return an existing object, and the provider cannot distinguish identical configurations. Credential values are never returned and cannot distinguish otherwise identical endpoints.
+
+Endpoint changes propagate to enabled pipelines asynchronously. Check connector health before changing a dependent pipeline. Overlapping updates can share a reconciliation and report success before the new configuration is in effect.
 
 ## Rotating credentials
 
-Credential attributes are write-only: Terraform sends them on apply but never stores them, so they are null in both plan and state and **changing one cannot produce a diff on its own**. Use `credentials_version` to signal a rotation — increment it in the same apply that changes a credential value, and the new credentials are sent. Change a credential without incrementing it and the apply is a silent no-op: the previously stored credentials stay in place. S3 endpoints require credentials, so they cannot be removed once set; leaving the block unchanged preserves them.
+Write-only credentials require Terraform 1.11 or later. Terraform does not store their values. Increment `credentials_version` whenever you change a secret. A secret change alone produces no plan, and the provider cannot detect a different secret stored outside Terraform. S3 credentials are required and cannot be cleared. On replacement the service checks bucket access with `HeadBucket` before storing the new credentials.
 
 ## Example Usage
 
@@ -42,7 +48,7 @@ resource "coreweave_observability_telemetry_relay_endpoint_s3" "example" {
 
 ### Required
 
-- `display_name` (String) The display name of the forwarding endpoint. `UpdateEndpoint` currently rejects a change as immutable, so renaming an existing endpoint fails at apply.
+- `display_name` (String) The display name of the forwarding endpoint. You can rename it in place.
 - `region` (String) The region where the bucket is located. Required for AWS S3; for S3-compatible stores use the store's own region value.
 - `slug` (String) The slug of the forwarding endpoint. Used as a unique identifier. Must be 3-32 characters, start with an alphanumeric character, and contain only alphanumeric characters and hyphens.
 - `uri` (String) The S3 URI where data is written, in the form `s3://bucket-name/optional/prefix/`.

@@ -61,7 +61,7 @@ func (r *S3ForwardingEndpointResource) Schema(ctx context.Context, req resource.
 	attributes["credentials"] = s3CredentialsAttribute()
 
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "CoreWeave Telemetry Relay S3 forwarding endpoint. Forwards telemetry data to an S3-compatible bucket.\n\n## Rotating credentials\n\nCredential attributes are write-only: Terraform sends them on apply but never stores them, so they are null in both plan and state and **changing one cannot produce a diff on its own**. Use `credentials_version` to signal a rotation — increment it in the same apply that changes a credential value, and the new credentials are sent. Change a credential without incrementing it and the apply is a silent no-op: the previously stored credentials stay in place. S3 endpoints require credentials, so they cannot be removed once set; leaving the block unchanged preserves them.",
+		MarkdownDescription: "CoreWeave Telemetry Relay Amazon S3 forwarding endpoint." + endpointNotes + " S3 credentials are required and cannot be cleared. On replacement the service checks bucket access with `HeadBucket` before storing the new credentials.",
 		Attributes:          attributes,
 	}
 }

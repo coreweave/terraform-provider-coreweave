@@ -28,6 +28,10 @@ import (
 )
 
 const (
+	relaySlugNotes = "\n\nImport an existing slug before managing it. Avoid concurrent creates with the same slug. The API can return an existing object, and the provider cannot distinguish identical configurations."
+	endpointNotes  = relaySlugNotes + " Credential values are never returned and cannot distinguish otherwise identical endpoints." + "\n\nEndpoint changes propagate to enabled pipelines asynchronously. Check connector health before changing a dependent pipeline. Overlapping updates can share a reconciliation and report success before the new configuration is in effect." +
+		"\n\n## Rotating credentials\n\nWrite-only credentials require Terraform 1.11 or later. Terraform does not store their values. Increment `credentials_version` whenever you change a secret. A secret change alone produces no plan, and the provider cannot detect a different secret stored outside Terraform."
+
 	// Default deadline for an endpoint CRUD operation. Readiness depends on the
 	// customer's destination accepting traffic, so operators can override this
 	// per resource through the `timeouts` attribute.
@@ -48,9 +52,8 @@ func commonEndpointSchema(ctx context.Context) map[string]schema.Attribute {
 			},
 		},
 		"display_name": schema.StringAttribute{
-			MarkdownDescription: "The display name of the forwarding endpoint. " +
-				"`UpdateEndpoint` currently rejects a change as immutable, so renaming an existing endpoint fails at apply.",
-			Required: true,
+			MarkdownDescription: "The display name of the forwarding endpoint. You can rename it in place.",
+			Required:            true,
 			Validators: []validator.String{
 				stringvalidator.LengthBetween(1, displayNameMaxLength),
 			},
@@ -307,18 +310,63 @@ func readEndpoint(ctx context.Context, client *coreweave.Client, slug string, di
 	return getResp.GetEndpoint()
 }
 
+// Create is idempotent by slug and may return another caller's object verbatim.
+// Never save a known collision to state, even when the specification matches.
+func checkCreateSlug(ctx context.Context, kind, slug string, err error, diags *diag.Diagnostics) {
+	if coreweave.IsNotFoundError(err) {
+		return
+	}
+	if err != nil {
+		coreweave.HandleAPIError(ctx, err, diags)
+		return
+	}
+	slugCollision(kind, slug, diags)
+}
+
+func slugCollision(kind, slug string, diags *diag.Diagnostics) {
+	diags.AddError("Telemetry Relay slug conflict", fmt.Sprintf("The %s slug %q is already in use or the API returned a different configuration. Choose another slug or import the existing resource.", kind, slug))
+}
+
 // createEndpoint issues the Create RPC and returns the server's immediate view
 // of the endpoint. It deliberately does not poll: the caller must write that
 // view to state first, so a poll failure or timeout cannot orphan an endpoint
 // the API has already accepted.
 func createEndpoint(ctx context.Context, client *coreweave.Client, req *clusterv1beta1.CreateEndpointRequest) (endpoint *typesv1beta1.ForwardingEndpoint, diagnostics diag.Diagnostics) {
+	_, err := client.GetEndpoint(ctx, &clusterv1beta1.GetEndpointRequest{Ref: req.GetRef()})
+	checkCreateSlug(ctx, "endpoint", req.GetRef().GetSlug(), err, &diagnostics)
+	if diagnostics.HasError() {
+		return nil, diagnostics
+	}
 	createResp, err := client.CreateEndpoint(ctx, req)
 	if err != nil {
 		coreweave.HandleAPIError(ctx, err, &diagnostics)
 		return nil, diagnostics
 	}
 
-	return createResp.GetEndpoint(), diagnostics
+	endpoint = createResp.GetEndpoint()
+	if !matchesEndpoint(req, endpoint) {
+		slugCollision("endpoint", req.GetRef().GetSlug(), &diagnostics)
+		return nil, diagnostics
+	}
+	return endpoint, diagnostics
+}
+
+// Compare only attributes managed by the provider. A partial Create status
+// can omit credentials_configured, so only an unexpected true proves a conflict.
+func matchesEndpoint(req *clusterv1beta1.CreateEndpointRequest, endpoint *typesv1beta1.ForwardingEndpoint) bool {
+	want, got := req.GetSpec(), endpoint.GetSpec()
+	if req.GetRef().GetSlug() != endpoint.GetRef().GetSlug() || want.GetDisplayName() != got.GetDisplayName() {
+		return false
+	}
+	if endpoint.GetStatus().GetCredentialsConfigured() && req.GetHttps() == nil && req.GetS3() == nil {
+		return false
+	}
+	if a, b := want.GetHttps(), got.GetHttps(); a != nil && b != nil {
+		return a.GetEndpoint() == b.GetEndpoint() && a.GetCompression() == b.GetCompression() &&
+			a.GetTls().GetCertificateAuthorityData() == b.GetTls().GetCertificateAuthorityData()
+	}
+	a, b := want.GetS3(), got.GetS3()
+	return a != nil && b != nil && a.GetUri() == b.GetUri() && a.GetRegion() == b.GetRegion()
 }
 
 // updateEndpoint issues the Update RPC and returns the server's immediate view

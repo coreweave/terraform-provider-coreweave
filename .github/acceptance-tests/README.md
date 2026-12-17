@@ -2,10 +2,6 @@
 
 See [Acceptance testing](../../ACCEPTANCE_TESTING.md) for local commands, naming, sweep safety, and non-blocking acceptance layout.
 
-> **Observability suite failing? Post in `#wg-telemetry-relay`** with the failing subtest, the slug and the run log.
->
-> Only `TestForwardingPipeline` reaches Kafka Connect, so a connector that never starts or a pipeline stuck in `FORWARDING_PIPELINE_STATE_PENDING` is theirs. Endpoints are database-only records server-side and `CheckEndpoint` runs no connectivity test, so endpoint and stream failures are usually the provider or the API itself.
-
 The `Tests` workflow validates every PR when opened, updated, or reopened. Its `PR validation` job requires compilation, lint, module consistency, unit tests, documentation generation, snapshot builds, title validation, and workflow tests. These jobs run without QA credentials.
 
 Release Please uses the `cw-release-helper-public` GitHub App to push `release-please--branches--main`. Each push starts a separate **Release acceptance** run at the pushed commit. It looks for an open PR from that branch in this repository into `main` with the same head SHA. Release Please can push before opening the PR, so the lookup retries for up to 31 seconds of waits. A missing or stale candidate stops before QA.
@@ -18,32 +14,13 @@ All eight suites run for each eligible release commit, including changes that on
 
 Each QA job verifies the PR still points to the pushed SHA before checkout and before its resource command. Reject pending deployments for superseded revisions to clear their suite queues. Commands already running finish their cleanup. The `Release acceptance` result requires successful PR selection and blocking acceptance across the entire matrix.
 
-## Manual runs
+## Telemetry Relay
 
-`Acceptance (manual)` is dispatch-only. The workflow must be on `main` before GitHub accepts a dispatch. The `QA` environment currently allows only `release-please--branches--main`, so run in-review observability acceptance locally with `./acceptance_tests observability`.
+Before enabling the suite for a release, confirm the shared QA token can list and manage Telemetry Relay endpoints and pipelines. The sweep is required even while the live tests are non-blocking. It deletes only old `tf-acc-tc-` test slugs with a random suffix, waits for each lab pipeline to disappear and skips endpoints still in use.
 
-## Credentials
+The connector test checks that `logs-events` is active on a single cluster in `US-LAB-01A` and pins the pipeline to that zone. Coordinate cluster changes with CKS acceptance. The HTTPS destination is a reserved test address. The test checks connector provisioning and cleanup, not delivery. S3 creation stores fixture keys. Replacing those keys would probe AWS and is covered locally with a simulated denial.
 
-| Where | Token | Organization |
-|---|---|---|
-| CI | `COREWEAVE_API_TOKEN`, `QA` environment | shared across release suites |
-| Local | `COREWEAVE_OBSERVABILITY_API_TOKEN` | Telemetry Relay QA |
-
-Local runs never use the shared token: the sweeper deletes every endpoint and pipeline prefixed `test-acc-` in the token's organization, which would hit an in-flight CI run.
-
-Either organization must be lab-only with exactly one registered cluster, in `US-LAB-01A`. A pipeline creates one connector per source Kafka cluster holding the stream's topics, so a production footprint would get real connectors in a production zone; no registration at all fails `CreatePipeline`'s precondition. Access is granted rather than self-served — ask in the team's internal channel.
-
-An expired token fails as `401` on the first API call, which reads as a broken test rather than a lapsed credential.
-
-Confirm an organization is lab-only by listing its streams and checking every `zones_active`:
-
-```sh
-curl -s -X POST "$COREWEAVE_API_ENDPOINT/coreweave.telemetryrelay.svc.cluster.v1beta1.TelemetryRelayService/ListStreams" \
-  -H "Authorization: Bearer $COREWEAVE_OBSERVABILITY_API_TOKEN" \
-  -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1' -d '{}'
-```
-
-`Connect-Protocol-Version` is required. Without it the request 404s and the 404 surfaces as `TELEMETRYRELAY_ENDPOINT_NOT_FOUND`, which reads like a missing forwarding endpoint rather than a missing route.
+For connector failures, share the failing subtest, slug and sanitized log with the Telemetry Relay team in `#wg-telemetry-relay`.
 
 ## Non-blocking acceptance
 

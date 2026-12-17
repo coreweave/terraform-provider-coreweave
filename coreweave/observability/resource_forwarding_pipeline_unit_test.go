@@ -1,27 +1,18 @@
 package observability_test
 
 import (
-	"context"
 	"embed"
 	"fmt"
-	"log"
-	"regexp"
 	"strings"
 	"testing"
-	"time"
 
-	clusterv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/svc/cluster/v1beta1"
 	typesv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/types/v1beta1"
 	"buf.build/go/protovalidate"
-	"connectrpc.com/connect/v2"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability/internal/model"
-	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
-	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
-	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -33,91 +24,6 @@ var (
 	pipelineResourceName string = resourceName(observability.NewForwardingPipelineResource())
 )
 
-func init() {
-	resource.AddTestSweepers(pipelineResourceName, &resource.Sweeper{
-		Name:         pipelineResourceName,
-		Dependencies: []string{},
-		F: func(r string) error {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-			defer cancel()
-
-			setAccEnvDefaults()
-			client, err := provider.BuildClient(ctx, provider.CoreweaveProviderModel{}, "", "")
-			if err != nil {
-				return fmt.Errorf("failed to build client: %w", err)
-			}
-
-			listResp, err := client.ListPipelines(ctx, &clusterv1beta1.ListPipelinesRequest{})
-			if err != nil {
-				return fmt.Errorf("failed to list forwarding pipelines: %w", err)
-			}
-
-			streamPrefixes := make([]string, len(metricsStreams)+len(logsStreams))
-			copy(streamPrefixes, metricsStreams)
-			copy(streamPrefixes[len(metricsStreams):], logsStreams)
-
-			prefixPattern := fmt.Sprintf(`^((%s)-)?%s`, strings.Join(streamPrefixes, "|"), AcceptanceTestPrefix)
-			prefixMatcher := regexp.MustCompile(prefixPattern)
-
-			for _, pipeline := range listResp.GetPipelines() {
-				if !prefixMatcher.MatchString(pipeline.Ref.Slug) {
-					log.Printf("skipping forwarding pipeline %q because it does not match regular expression %q", pipeline.Ref.Slug, prefixMatcher)
-					continue
-				}
-
-				if testutil.SweepDryRun() {
-					log.Printf("skipping forwarding pipeline %q because of dry-run mode", pipeline.Ref.Slug)
-					continue
-				}
-
-				log.Printf("sweeping forwarding pipeline %q", pipeline.Ref.Slug)
-
-				deleteCtx, deleteCancel := context.WithTimeout(ctx, 5*time.Minute)
-				defer deleteCancel()
-
-				if _, err := client.DeletePipeline(deleteCtx, &clusterv1beta1.DeletePipelineRequest{
-					Ref: pipeline.Ref,
-				}); err != nil {
-					if connect.CodeOf(err) == connect.CodeNotFound {
-						log.Printf("forwarding pipeline %q already deleted", pipeline.Ref.Slug)
-						continue
-					}
-					return fmt.Errorf("failed to delete forwarding pipeline %q: %w", pipeline.Ref.Slug, err)
-				}
-
-				// Wait for deletion to complete
-				waitCtx, waitCancel := context.WithTimeout(ctx, 5*time.Minute)
-				defer waitCancel()
-
-				ticker := time.NewTicker(5 * time.Second)
-				defer ticker.Stop()
-
-				for {
-					select {
-					case <-waitCtx.Done():
-						return fmt.Errorf("timeout waiting for forwarding pipeline %q to be deleted: %w", pipeline.Ref.Slug, waitCtx.Err())
-					case <-ticker.C:
-						_, err := client.GetPipeline(waitCtx, &clusterv1beta1.GetPipelineRequest{
-							Ref: pipeline.Ref,
-						})
-						if connect.CodeOf(err) == connect.CodeNotFound {
-							log.Printf("forwarding pipeline %q successfully deleted", pipeline.Ref.Slug)
-							goto nextPipeline
-						}
-						if err != nil {
-							return fmt.Errorf("error checking forwarding pipeline %q deletion status: %w", pipeline.Ref.Slug, err)
-						}
-					}
-				}
-			nextPipeline:
-			}
-
-			return nil
-		},
-	})
-}
-
-// Real stream slugs for testing - these exist in the test environment
 var (
 	metricsStreams = []string{
 		"metrics-customer-cluster",
@@ -133,54 +39,11 @@ var (
 		"logs-journald",
 	}
 
-	// Keep the lifecycle subtests on separate streams even though the pipeline
-	// acceptance cases run serially. This also limits interference from a
-	// developer or another client using the same QA organization. Values must
-	// come from matrixLogsStreams: the org-scoped streams would place a
-	// connector in a production zone.
-	lifecycleCrudStream        = matrixLogsStreams[1]
-	lifecycleSlugReplaceStream = matrixLogsStreams[2]
-	lifecycleZoneReplaceStream = matrixLogsStreams[3]
-	lifecycleDisappearsStream  = matrixLogsStreams[4]
-
-	// The per-cluster log streams, which are the only ones a lab-scoped
-	// pipeline can bind to. logs-audit-console and logs-audit-cw-api are
-	// org-scoped: the control plane produces them once per org, in the zone
-	// hosting the console. Cluster registration deliberately skips them
-	// per-cluster, so they never exist in the org's own zone and a pipeline
-	// reaching them would create a connector in a production zone.
-	matrixLogsStreams = []string{
-		"logs-audit-caios",
-		"logs-audit-kube-api",
-		"logs-customer-cluster",
-		"logs-events",
-		"logs-journald",
-	}
+	lifecycleCrudStream        = "logs-audit-kube-api"
+	lifecycleSlugReplaceStream = "logs-customer-cluster"
+	lifecycleZoneReplaceStream = "logs-events"
+	lifecycleDisappearsStream  = "logs-journald"
 )
-
-// EndpointType represents the type of forwarding endpoint
-type EndpointType string
-
-const (
-	EndpointTypeHTTPS EndpointType = "https"
-	EndpointTypeS3    EndpointType = "s3"
-)
-
-// StreamType represents the type of telemetry stream
-type StreamType string
-
-const (
-	StreamTypeMetrics StreamType = "metrics"
-	StreamTypeLogs    StreamType = "logs"
-)
-
-func shorten(name string) string {
-	if len(name) < 4 {
-		return name
-	}
-	truncated := len(name) - 2
-	return fmt.Sprintf("%s%d%s", name[:1], truncated, name[len(name)-1:])
-}
 
 func createHTTPSEndpoint(t *testing.T, slug string) *model.ForwardingEndpointHTTPS {
 	t.Helper()
@@ -294,29 +157,6 @@ func zoneSlugSet(t *testing.T, zones ...string) types.Set {
 	return value
 }
 
-// TestForwardingPipeline is the umbrella for every forwarding pipeline test,
-// so `go test -run TestForwardingPipeline ./coreweave/observability` reaches
-// all of them.
-//
-// ## Acceptance tests here need a prepared lab organization
-//
-// Unlike the endpoint suites, which are database-only server-side, a pipeline
-// provisions one connector per source Kafka cluster holding the stream's
-// topics, so running these against an org with a production cluster footprint
-// creates real connectors in a production zone.
-//
-// A fresh QA org is not a substitute: with no registered clusters,
-// CreatePipeline cannot succeed at all, because the workflow fails the
-// precondition that the stream has topics. These need an organization whose
-// registered clusters are lab-only.
-//
-// Run the acceptance cases serially. Every pipeline's connectors live in the
-// organization's one Connect cluster, and Kafka Connect rebalances whenever a
-// connector is added or removed. Concurrent cases make the server record the
-// transient "a rebalance is expected" status as a terminal pipeline error.
-// HTTP retries cannot recover that server-side state, so pipeline concurrency
-// is bounded here while unit tests and the endpoint acceptance suites remain
-// parallel.
 func TestForwardingPipeline(t *testing.T) {
 	t.Parallel()
 
@@ -379,7 +219,7 @@ func testForwardingPipelineModelToMsg(t *testing.T) {
 			}),
 		},
 		{
-			name: "omitted enabled is valid and sends false",
+			name: "omitted enabled sends true",
 			input: with(base(), func(p *model.ForwardingPipeline) {
 				p.Enabled = types.BoolNull()
 			}),
@@ -423,7 +263,7 @@ func testForwardingPipelineModelToMsg(t *testing.T) {
 			assert.Equal(t, tt.input.Slug.ValueString(), msg.GetRef().GetSlug())
 			assert.Equal(t, tt.input.SourceSlug.ValueString(), msg.GetSpec().GetSource().GetSlug())
 			assert.Equal(t, tt.input.DestinationSlug.ValueString(), msg.GetSpec().GetDestination().GetSlug())
-			assert.Equal(t, tt.input.Enabled.ValueBool(), msg.GetSpec().GetEnabled())
+			assert.Equal(t, tt.input.Enabled.IsNull() || tt.input.Enabled.ValueBool(), msg.GetSpec().GetEnabled())
 			assert.ElementsMatch(t, tt.expectedZoneSlugs, msg.GetSpec().GetZoneSlugs())
 
 			err := protovalidate.Validate(msg)
@@ -436,10 +276,6 @@ func testForwardingPipelineModelToMsg(t *testing.T) {
 	}
 }
 
-// testForwardingPipelineRoundTrip asserts the model survives a Set/ToMsg
-// round trip, including the two values whose emptiness is meaningful: an
-// omitted enabled stays null, and empty zone_slugs read back as null rather
-// than as an empty set asserting "no zones".
 func testForwardingPipelineRoundTrip(t *testing.T) {
 	t.Parallel()
 
@@ -457,13 +293,12 @@ func testForwardingPipelineRoundTrip(t *testing.T) {
 		},
 	}
 
-	t.Run("omitted enabled stays null", func(t *testing.T) {
+	t.Run("import reads enabled", func(t *testing.T) {
 		t.Parallel()
 
 		m := &model.ForwardingPipeline{Enabled: types.BoolNull()}
 		require.False(t, m.Set(ctx, pipeline).HasError())
-		assert.True(t, m.Enabled.IsNull(),
-			"a null config must stay null, or the apply fails with 'provider produced inconsistent result'")
+		assert.True(t, m.Enabled.ValueBool())
 	})
 
 	t.Run("configured enabled reflects the server", func(t *testing.T) {
@@ -648,3 +483,10 @@ func testForwardingPipelineSpecToMsg(t *testing.T) {
 
 // testForwardingPipelineInvalidConfig asserts the plan-time validators reject
 // what the API would otherwise only reject at apply. Nothing is created, so
+
+func TestLabPipelineScope(t *testing.T) {
+	t.Parallel()
+	config := labPipelineConfig(t, "abcdef")
+	require.Regexp(t, `zone_slugs\s*=\s*\["us-lab-01a"\]`, config)
+	require.Contains(t, config, "logs-events")
+}

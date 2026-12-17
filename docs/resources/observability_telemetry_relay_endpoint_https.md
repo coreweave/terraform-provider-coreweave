@@ -3,18 +3,24 @@
 page_title: "coreweave_observability_telemetry_relay_endpoint_https Resource - coreweave"
 subcategory: ""
 description: |-
-  CoreWeave Telemetry Relay HTTPS forwarding endpoint. Forwards telemetry data to an HTTPS endpoint.
+  CoreWeave Telemetry Relay HTTPS forwarding endpoint.
+  Import an existing slug before managing it. Avoid concurrent creates with the same slug. The API can return an existing object, and the provider cannot distinguish identical configurations. Credential values are never returned and cannot distinguish otherwise identical endpoints.
+  Endpoint changes propagate to enabled pipelines asynchronously. Check connector health before changing a dependent pipeline. Overlapping updates can share a reconciliation and report success before the new configuration is in effect.
   Rotating credentials
-  Credential attributes are write-only: Terraform sends them on apply but never stores them, so they are null in both plan and state and changing one cannot produce a diff on its own. Use credentials_version to signal a rotation — increment it in the same apply that changes a credential value, and the new credentials are sent. Change a credential without incrementing it and the apply is a silent no-op: the previously stored credentials stay in place. Removing the credentials block clears the stored credentials; leaving it unchanged preserves them.
+  Write-only credentials require Terraform 1.11 or later. Terraform does not store their values. Increment credentials_version whenever you change a secret. A secret change alone produces no plan, and the provider cannot detect a different secret stored outside Terraform. Removing a managed credentials block clears the stored credentials. If the API reports them missing, Terraform plans to restore them. Import leaves existing credentials unmanaged until you configure them.
 ---
 
 # coreweave_observability_telemetry_relay_endpoint_https (Resource)
 
-CoreWeave Telemetry Relay HTTPS forwarding endpoint. Forwards telemetry data to an HTTPS endpoint.
+CoreWeave Telemetry Relay HTTPS forwarding endpoint.
+
+Import an existing slug before managing it. Avoid concurrent creates with the same slug. The API can return an existing object, and the provider cannot distinguish identical configurations. Credential values are never returned and cannot distinguish otherwise identical endpoints.
+
+Endpoint changes propagate to enabled pipelines asynchronously. Check connector health before changing a dependent pipeline. Overlapping updates can share a reconciliation and report success before the new configuration is in effect.
 
 ## Rotating credentials
 
-Credential attributes are write-only: Terraform sends them on apply but never stores them, so they are null in both plan and state and **changing one cannot produce a diff on its own**. Use `credentials_version` to signal a rotation — increment it in the same apply that changes a credential value, and the new credentials are sent. Change a credential without incrementing it and the apply is a silent no-op: the previously stored credentials stay in place. Removing the `credentials` block clears the stored credentials; leaving it unchanged preserves them.
+Write-only credentials require Terraform 1.11 or later. Terraform does not store their values. Increment `credentials_version` whenever you change a secret. A secret change alone produces no plan, and the provider cannot detect a different secret stored outside Terraform. Removing a managed `credentials` block clears the stored credentials. If the API reports them missing, Terraform plans to restore them. Import leaves existing credentials unmanaged until you configure them.
 
 ## Example Usage
 
@@ -46,7 +52,7 @@ resource "coreweave_observability_telemetry_relay_endpoint_https" "example" {
 
 ### Required
 
-- `display_name` (String) The display name of the forwarding endpoint. `UpdateEndpoint` currently rejects a change as immutable, so renaming an existing endpoint fails at apply.
+- `display_name` (String) The display name of the forwarding endpoint. You can rename it in place.
 - `endpoint` (String) The HTTPS endpoint URL. Plain HTTP is rejected, as are targets resolving to loopback, private, or link-local addresses.
 - `slug` (String) The slug of the forwarding endpoint. Used as a unique identifier. Must be 3-32 characters, start with an alphanumeric character, and contain only alphanumeric characters and hyphens.
 

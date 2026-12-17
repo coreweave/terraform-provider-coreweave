@@ -31,17 +31,6 @@ var (
 	s3EndpointResourceName string = resourceName(observability.NewForwardingEndpointS3Resource())
 )
 
-func init() {
-	resource.AddTestSweepers(s3EndpointResourceName, &resource.Sweeper{
-		Name:         s3EndpointResourceName,
-		Dependencies: []string{pipelineResourceName},
-		F: func(r string) error {
-			setAccEnvDefaults()
-			return typedEndpointSweeper(typesv1beta1.ForwardingEndpointSpec_S3_case.String())(r)
-		},
-	})
-}
-
 func renderS3EndpointResource(resourceName string, m *model.ForwardingEndpointS3) string {
 	file := hclwrite.NewEmptyFile()
 	body := file.Body()
@@ -142,12 +131,6 @@ func fixtureS3Credentials() *model.S3Credentials {
 	}
 }
 
-// TestForwardingEndpointS3 is the umbrella for every S3 forwarding endpoint
-// test. Like HTTPS, S3 endpoints are database-only records server-side, so
-// these are safe against any org.
-//
-// Only this function and the pure-unit subtests call t.Parallel();
-// resource.ParallelTest calls it internally.
 func TestForwardingEndpointS3(t *testing.T) {
 	t.Parallel()
 

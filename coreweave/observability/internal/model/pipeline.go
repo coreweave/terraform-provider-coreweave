@@ -39,7 +39,7 @@ func (m *ForwardingPipelineSpec) ToMsg() (msg *typesv1beta1.ForwardingPipelineSp
 	}
 
 	msg = &typesv1beta1.ForwardingPipelineSpec{
-		Enabled: m.Enabled.ValueBool(),
+		Enabled: m.Enabled.IsNull() || m.Enabled.ValueBool(),
 	}
 
 	msg.Source = m.Source.ToMsg()
@@ -84,15 +84,7 @@ func (m *ForwardingPipeline) Set(ctx context.Context, pipeline *typesv1beta1.For
 		m.DestinationSlug = types.StringValue(spec.GetDestination().GetSlug())
 	}
 
-	// enabled is Optional with no default, so Terraform requires post-apply
-	// state to equal the config. The server always answers with a concrete
-	// bool, so writing it over a null config would fail the apply with
-	// "provider produced inconsistent result". Leaving it null is also the
-	// honest reading: the forwarding workflow never consults the stored value,
-	// so there is no server-side setting for an omitted attribute to drift from.
-	if !m.Enabled.IsNull() {
-		m.Enabled = types.BoolValue(spec.GetEnabled())
-	}
+	m.Enabled = types.BoolValue(spec.GetEnabled())
 
 	// Empty means "all zones with an active cluster registration", which is
 	// Terraform's null. An empty set would instead assert "no zones".
@@ -150,7 +142,7 @@ func (m *ForwardingPipeline) ToMsg(ctx context.Context) (msg *typesv1beta1.Forwa
 			Slug: m.Slug.ValueString(),
 		},
 		Spec: &typesv1beta1.ForwardingPipelineSpec{
-			Enabled: m.Enabled.ValueBool(),
+			Enabled: m.Enabled.IsNull() || m.Enabled.ValueBool(),
 			Source: &typesv1beta1.TelemetryStreamRef{
 				Slug: m.SourceSlug.ValueString(),
 			},

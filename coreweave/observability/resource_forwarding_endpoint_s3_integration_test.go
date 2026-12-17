@@ -19,12 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestForwardingEndpointS3Acceptance(t *testing.T) {
-	t.Parallel()
+func TestForwardingEndpointS3Integration(t *testing.T) {
+	service := startRelay(t)
+	defer service.checkEmpty(t)
 
 	t.Run("invalid_config", func(t *testing.T) {
-		t.Parallel()
-
 		token := testToken(t)
 		resourceName := fmt.Sprintf("test_acc_s3_invalid_%s", token)
 
@@ -79,10 +78,8 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				resource.ParallelTest(t, resource.TestCase{
+				resource.UnitTest(t, resource.TestCase{
 					ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-					PreCheck:                 func() { setAccEnvDefaults() },
-					CheckDestroy:             checkDestroyed(t),
 					Steps: []resource.TestStep{
 						{
 							Config:      renderS3EndpointResource(resourceName, tc.model),
@@ -96,6 +93,7 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 	})
 
 	t.Run("lifecycle", func(t *testing.T) {
+		defer service.checkReads(t)
 		token := testToken(t)
 		resourceName := fmt.Sprintf("test_acc_s3_%s", token)
 		fullResourceName := fmt.Sprintf("%s.%s", s3EndpointResourceName, resourceName)
@@ -110,10 +108,8 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 			Credentials: fixtureS3Credentials(),
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createS3EndpointTestStep(t, s3EndpointTestStep{
 					TestName:     "initial S3 forwarding endpoint",
@@ -136,14 +132,7 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 					},
 				}),
 				createS3EndpointTestStep(t, s3EndpointTestStep{
-					// The case that sent empty credentials before Update learned to read
-					// req.Config: nothing about the credentials changed, so the request
-					// must carry PRESERVE and no credential payload.
-					//
-					// Changes region rather than display_name: UpdateEndpoint rejects
-					// any changed display_name as immutable. Region is confirmed
-					// mutable and, unlike uri, is not an input to the credential AAD,
-					// so the stored credentials stay decryptable.
+					// Region changes preserve credentials because the address is unchanged.
 					TestName:     "update region only, credentials untouched",
 					ResourceName: resourceName,
 					Model: with(baseModel, func(m *model.ForwardingEndpointS3) {
@@ -219,10 +208,8 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 
 		var afterCreate time.Time
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createS3EndpointTestStep(t, s3EndpointTestStep{
 					TestName:     "create with credentials",
@@ -240,8 +227,7 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 					},
 				}),
 				createS3EndpointTestStep(t, s3EndpointTestStep{
-					// Was a display_name-only update until the server began rejecting
-					// that as immutable; region is the equivalent spec-only change.
+
 					TestName:     "spec-only update preserves credentials (PRESERVE)",
 					ResourceName: resourceName,
 					Model: with(baseModel, func(m *model.ForwardingEndpointS3) {
@@ -318,10 +304,8 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 			}),
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createS3EndpointTestStep(t, s3EndpointTestStep{
 					TestName:     "initial S3 endpoint with session token",
@@ -352,10 +336,8 @@ func TestForwardingEndpointS3Acceptance(t *testing.T) {
 			Credentials: fixtureS3Credentials(),
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createS3EndpointTestStep(t, s3EndpointTestStep{
 					TestName:     "create the endpoint to be deleted out of band",

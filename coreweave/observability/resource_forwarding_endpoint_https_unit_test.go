@@ -32,17 +32,6 @@ var (
 	httpsEndpointResourceName string = resourceName(observability.NewForwardingEndpointHTTPSResource())
 )
 
-func init() {
-	resource.AddTestSweepers(httpsEndpointResourceName, &resource.Sweeper{
-		Name:         httpsEndpointResourceName,
-		Dependencies: []string{pipelineResourceName},
-		F: func(r string) error {
-			setAccEnvDefaults()
-			return typedEndpointSweeper(typesv1beta1.ForwardingEndpointSpec_Https_case.String())(r)
-		},
-	})
-}
-
 func renderHTTPSEndpointResource(resourceName string, m *model.ForwardingEndpointHTTPS) string {
 	file := hclwrite.NewEmptyFile()
 	body := file.Body()
@@ -181,18 +170,6 @@ func createHTTPSEndpointTestStep(t *testing.T, opts httpsEndpointTestStep) resou
 	return testStep
 }
 
-// TestForwardingEndpointHTTPS is the umbrella for every HTTPS forwarding
-// endpoint test, so `go test -run TestForwardingEndpointHTTPS
-// ./coreweave/observability` reaches all of them. Unit subtests run anywhere;
-// the rest need TF_ACC=1 plus COREWEAVE_API_ENDPOINT and COREWEAVE_API_TOKEN.
-//
-// HTTPS endpoints are database-only server-side — no connector is provisioned
-// and CheckEndpoint performs no connectivity test — so these are safe to run
-// against any org, including one with a production cluster footprint.
-//
-// Only this function and the pure-unit subtests call t.Parallel().
-// resource.ParallelTest calls it internally, so a subtest that calls both
-// panics with "t.Parallel called multiple times".
 func TestForwardingEndpointHTTPS(t *testing.T) {
 	t.Parallel()
 

@@ -5,7 +5,6 @@ import (
 	cryptorand "crypto/rand"
 	"encoding/hex"
 	"fmt"
-	"os"
 	"testing"
 	"time"
 
@@ -13,7 +12,6 @@ import (
 	typesv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/types/v1beta1"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
-	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	fwdatasource "github.com/hashicorp/terraform-plugin-framework/datasource"
 	fwprovider "github.com/hashicorp/terraform-plugin-framework/provider"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
@@ -40,42 +38,11 @@ const (
 	// it exercises endpoint lifecycle only, never delivery.
 	testHTTPSEndpointURL = "https://192.0.2.1/ingest"
 
-	// Endpoint slugs are capped at 32 characters by buf.validate; the pipeline
-	// matrix generates names from stream and endpoint type and has to shorten
-	// them to fit.
-	endpointSlugMaxTestLength = 32
-
-	// The lab zone every test operates in. Must be lowercase: the API
-	// canonicalises, so an uppercase value would never match on read-back.
-	//
-	// us-lab-01a is the only registered lab zone. us-lab-01b and us-lab-02a
-	// are known zone names but are not registered, so CreatePipeline rejects
-	// them with INVALID_ZONE. The zone_slugs subtests therefore prove
-	// replacement by adding and removing this one zone rather than by swapping
-	// between two.
 	testLabZoneSlug = "us-lab-01a"
 
 	// A self-signed CA, used only to exercise the tls attribute's round-trip.
 	testCACertificateData = "LS0tLS1CRUdJTiBDRVJUSUZJQ0FURS0tLS0tCk1JSUJURENDQWZPZ0F3SUJBZ0lVZmRLdDdHWU9hRDZuL2pvb3A3OEVoT3Y3YkFvd0NnWUlLb1pJemowRUF3SXcKSERFYU1CZ0dBMVVFQXd3UlkyOXlaWGRsWVhabFkyRXRjbTl2ZEMwd0hoY05NalF4TVRFek1EQTBNVEExV2hjTgpNalV4TVRFek1EQTBNVEExV2pBY01Sb3dHQVlEVlFRRERCRmpiM0psZDJWaGRtVmpZUzF5YjI5ME1Ea1ZNQk1HCkJ5cUdTTTQ5QWdFR0NDcUdTTTQ5QXdFSEEwSUFCUElIdUMyQklIdlFyUlV0bjdodFFnY1NGRDlDbEs0U3BLN0sKaEhWaS9RQm9naVREMC9yMWRqRkViYmZHOW9DTzFodHpXWjd4aE1CRUY4NFJ2TlhtdWNlamdZWXdnWU13RGdZRApWUjBQQVFIL0JBUURBZ0VHTUJJR0ExVWRFd0VCL3dRSU1BWUJBZjhDQVFBd0hRWURWUjBPQkJZRUZOckZjS1dJClVOcWdXcWNxWk5FSVRzOVJuZGh4TUI4R0ExVWRJd1FZTUJhQUZOckZjS1dJVU5xZ1dxY3FaTkVJVHM5Um5kaHgKTUJrR0ExVWRFUVFTTUJDQ0RuZGxkR2h2YjJ0ekxuTjJZekFLQmdncWhrak9QUVFEQWdOSEFEQkVBaUJlM3NsYQpTWjc5bmxQeWJlYVY4NXp5VW9VQ1hVWjNvTnhjN1lZc3N0WDFuZ0lnSUhYQ0xEZUZWKzF2Mlk1RzdwN3N0VTRCClA0VTlScHlyVzhMWnhRdWhFYjQ9Ci0tLS0tRU5EIENFUlRJRklDQVRFLS0tLS0K"
 )
-
-// setAccEnvDefaults is the PreCheck for every acceptance test in this package.
-//
-// testutil.SetEnvDefaults defaults COREWEAVE_API_ENDPOINT to a private address
-// that resolves from one network only. Everywhere else a local run spends the
-// first test step retrying it and fails on a context deadline that never names
-// the variable to set. Default to QA instead, which is where these tests run.
-//
-// Both calls only fill unset variables, so an explicit COREWEAVE_API_ENDPOINT
-// still wins, and CI — which sets it for every suite — is unaffected. The token
-// still has to come from the environment; testutil's "test" placeholder gets a
-// 401 from QA, which at least says what is wrong.
-func setAccEnvDefaults() {
-	if _, ok := os.LookupEnv(provider.CoreweaveApiEndpointEnvVar); !ok {
-		_ = os.Setenv(provider.CoreweaveApiEndpointEnvVar, "https://api.qa.coreweave.com")
-	}
-	testutil.SetEnvDefaults()
-}
 
 func with[T any](value *T, fn func(*T)) *T {
 	v := *value
@@ -83,7 +50,6 @@ func with[T any](value *T, fn func(*T)) *T {
 	return &v
 }
 
-// slugify creates a test resource slug with the acceptance test prefix and random suffix
 // testToken returns a crypto-random token for test resource names. The suites
 // create many resources concurrently in one shared organization, where the
 // previous rand.IntN(100) suffix collided often enough to see.
@@ -105,7 +71,6 @@ func slugify(name, token string) string {
 func testClient(t *testing.T) *coreweave.Client {
 	t.Helper()
 
-	setAccEnvDefaults()
 	client, err := provider.BuildClient(t.Context(), provider.CoreweaveProviderModel{}, "", "")
 	require.NoError(t, err, "failed to build API client")
 	return client

@@ -343,3 +343,15 @@ func TestLogFormatMessageWithoutRedactionStillCarriesSecrets(t *testing.T) {
 	require.True(t, strings.Contains(formatted, secretPassword),
 		"prototext is expected to serialize credentials verbatim; if this fails the redaction may no longer be needed")
 }
+func TestRelayCredentialRedactionCoverage(t *testing.T) {
+	t.Parallel()
+	for _, req := range []proto.Message{&clusterv1beta1.CreateEndpointRequest{}, &clusterv1beta1.UpdateEndpointRequest{}} {
+		d := req.ProtoReflect().Descriptor()
+		credentials := d.Oneofs().ByName("credentials")
+		require.NotNil(t, credentials)
+		fields := credentials.Fields()
+		for i := range fields.Len() {
+			assert.Contains(t, redactedFields[d.FullName()], fields.Get(i).Name(), "%s", d.FullName())
+		}
+	}
+}

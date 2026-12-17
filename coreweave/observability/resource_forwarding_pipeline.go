@@ -3,12 +3,12 @@ package observability
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	clusterv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/svc/cluster/v1beta1"
 	typesv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/types/v1beta1"
 	"buf.build/go/protovalidate"
-	"connectrpc.com/connect/v2"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability/internal/model"
 	"github.com/coreweave/terraform-provider-coreweave/internal/coretf"
@@ -20,6 +20,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema"
+	"github.com/hashicorp/terraform-plugin-framework/resource/schema/booldefault"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/planmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/setplanmodifier"
 	"github.com/hashicorp/terraform-plugin-framework/resource/schema/stringplanmodifier"
@@ -27,6 +28,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
+	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
 const (
@@ -47,8 +49,20 @@ type ResourceForwardingPipeline struct {
 	coretf.CoreResource
 }
 
+func validateEnabled(enabled types.Bool, diags *diag.Diagnostics) {
+	if !enabled.IsNull() && !enabled.IsUnknown() && !enabled.ValueBool() {
+		diags.AddAttributeError(path.Root("enabled"), "Invalid pipeline setting", "Setting enabled to false cannot stop forwarding and can prevent endpoint updates from reaching connectors. Omit enabled or set it to true. Destroy the pipeline to stop forwarding.")
+	}
+}
+
 // ValidateConfig implements resource.ResourceWithValidateConfig.
 func (r *ResourceForwardingPipeline) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
+	var enabled types.Bool
+	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("enabled"), &enabled)...)
+	validateEnabled(enabled, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	// Covers unknown elements too: zone_slugs = [var.zone] is a known set that
 	// ElementsAs cannot convert.
 	if !req.Config.Raw.IsFullyKnown() {
@@ -82,7 +96,8 @@ func (r *ResourceForwardingPipeline) Metadata(ctx context.Context, req resource.
 
 func (r *ResourceForwardingPipeline) Schema(ctx context.Context, req resource.SchemaRequest, resp *resource.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "CoreWeave Telemetry Relay forwarding pipeline. Connects a telemetry stream to a forwarding endpoint.",
+		MarkdownDescription: "CoreWeave Telemetry Relay forwarding pipeline. Connects a telemetry stream to a forwarding endpoint." + relaySlugNotes +
+			"\n\nApply endpoint changes separately and check connector health before updating the pipeline. The API can combine overlapping updates. A newer active status cannot prove which configuration was applied. If the update times out, inspect the connectors even if the next plan shows no changes.",
 		Attributes: map[string]schema.Attribute{
 			// Ref fields
 			"slug": schema.StringAttribute{
@@ -124,10 +139,8 @@ func (r *ResourceForwardingPipeline) Schema(ctx context.Context, req resource.Sc
 				},
 			},
 			"enabled": schema.BoolAttribute{
-				MarkdownDescription: "Whether the forwarding pipeline is enabled. " +
-					"**This is not currently enforced.** The value is stored and returned, but the forwarding workflow never reads it, so setting it to `false` does not stop data being forwarded. " +
-					"To stop forwarding today, destroy the pipeline.",
-				Optional: true,
+				MarkdownDescription: "Defaults to true. The API uses this flag when propagating endpoint changes. Setting it to false does not stop forwarding and is rejected. Destroy the pipeline to stop forwarding.",
+				Optional:            true, Computed: true, Default: booldefault.StaticBool(true),
 			},
 			"zone_slugs": schema.SetAttribute{
 				MarkdownDescription: "Restricts the pipeline to these zones. Omit to use every zone with an active cluster registration for the organization. " +
@@ -182,7 +195,7 @@ func (r *ResourceForwardingPipeline) Schema(ctx context.Context, req resource.Sc
 			// make the plan assert something it cannot know.
 			"state": schema.StringAttribute{
 				MarkdownDescription: fmt.Sprintf("The current state of the forwarding pipeline. One of: %s. "+
-					"`FORWARDING_PIPELINE_STATE_STOPPED` is defined but never returned today, for the same reason `enabled` is not enforced.",
+					"`FORWARDING_PIPELINE_STATE_STOPPED` is reserved. Setting `enabled` does not pause a connector.",
 					coreweave.EnumMarkdownValues(typesv1beta1.ForwardingPipelineState_name, true)),
 				Computed: true,
 			},
@@ -203,6 +216,7 @@ func (r *ResourceForwardingPipeline) Create(ctx context.Context, req resource.Cr
 	var data model.ForwardingPipeline
 
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	validateEnabled(data.Enabled, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -221,6 +235,11 @@ func (r *ResourceForwardingPipeline) Create(ctx context.Context, req resource.Cr
 		return
 	}
 
+	_, err := r.Client.GetPipeline(ctx, &clusterv1beta1.GetPipelineRequest{Ref: pipelineMsg.GetRef()})
+	checkCreateSlug(ctx, "pipeline", pipelineMsg.GetRef().GetSlug(), err, &resp.Diagnostics)
+	if resp.Diagnostics.HasError() {
+		return
+	}
 	createResp, err := r.Client.CreatePipeline(ctx, &clusterv1beta1.CreatePipelineRequest{
 		Ref:  pipelineMsg.GetRef(),
 		Spec: pipelineMsg.GetSpec(),
@@ -230,6 +249,10 @@ func (r *ResourceForwardingPipeline) Create(ctx context.Context, req resource.Cr
 		return
 	}
 
+	if !matchesPipeline(pipelineMsg, createResp.GetPipeline()) {
+		slugCollision("pipeline", pipelineMsg.GetRef().GetSlug(), &resp.Diagnostics)
+		return
+	}
 	// Save state before polling. The pipeline exists the moment CreatePipeline
 	// returns; without this, a poll failure orphans it and the next apply fails
 	// AlreadyExists.
@@ -242,7 +265,7 @@ func (r *ResourceForwardingPipeline) Create(ctx context.Context, req resource.Cr
 		return
 	}
 
-	pipeline, diags := awaitPipelineActive(ctx, r.Client, createResp.GetPipeline().GetRef())
+	pipeline, diags := awaitPipelineActive(ctx, r.Client, pipelineMsg, nil)
 	r.recordPipelineOutcome(ctx, &data, pipeline, diags, &resp.State, &resp.Diagnostics)
 }
 
@@ -295,17 +318,20 @@ func (r *ResourceForwardingPipeline) Delete(ctx context.Context, req resource.De
 
 	ref := data.ToRef()
 
-	if _, err := r.Client.DeletePipeline(ctx, &clusterv1beta1.DeletePipelineRequest{
-		Ref: ref,
-	}); err != nil {
-		if connect.CodeOf(err) == connect.CodeNotFound {
-			resp.State.RemoveResource(ctx)
-			return
-		}
-		resp.Diagnostics.AddError("Error deleting Telemetry Relay forwarding pipeline", fmt.Sprintf("failed to delete pipeline %q: %v", ref.Slug, err))
+	if err := deletePipelineAndWait(ctx, r.Client, ref); err != nil {
+		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
 	}
+	resp.State.RemoveResource(ctx)
+}
 
+func deletePipelineAndWait(ctx context.Context, client *coreweave.Client, ref *typesv1beta1.ForwardingPipelineRef) error {
+	if _, err := client.DeletePipeline(ctx, &clusterv1beta1.DeletePipelineRequest{Ref: ref}); err != nil {
+		if coreweave.IsNotFoundError(err) {
+			return nil
+		}
+		return err
+	}
 	// Poll until the pipeline is fully deleted. Every live state is Pending for
 	// the same reason as the endpoint delete: we are waiting for the record to
 	// disappear. Listing only PENDING meant deleting an ACTIVE pipeline — the
@@ -320,7 +346,7 @@ func (r *ResourceForwardingPipeline) Delete(ctx context.Context, req resource.De
 		},
 		Target: []string{},
 		Refresh: func() (any, string, error) {
-			result, err := r.Client.GetPipeline(ctx, &clusterv1beta1.GetPipelineRequest{
+			result, err := client.GetPipeline(ctx, &clusterv1beta1.GetPipelineRequest{
 				Ref: ref,
 			})
 			if err != nil {
@@ -336,12 +362,8 @@ func (r *ResourceForwardingPipeline) Delete(ctx context.Context, req resource.De
 		Timeout: coretf.PollTimeout(ctx, pipelineTimeout),
 	}
 
-	if _, err := pollConf.WaitForStateContext(ctx); err != nil {
-		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
-		return
-	}
-
-	resp.State.RemoveResource(ctx)
+	_, err := pollConf.WaitForStateContext(ctx)
+	return err
 }
 
 func (r *ResourceForwardingPipeline) Read(ctx context.Context, req resource.ReadRequest, resp *resource.ReadResponse) {
@@ -377,6 +399,7 @@ func (r *ResourceForwardingPipeline) Read(ctx context.Context, req resource.Read
 func (r *ResourceForwardingPipeline) Update(ctx context.Context, req resource.UpdateRequest, resp *resource.UpdateResponse) {
 	var data model.ForwardingPipeline
 	resp.Diagnostics.Append(req.Plan.Get(ctx, &data)...)
+	validateEnabled(data.Enabled, &resp.Diagnostics)
 	if resp.Diagnostics.HasError() {
 		return
 	}
@@ -404,6 +427,11 @@ func (r *ResourceForwardingPipeline) Update(ctx context.Context, req resource.Up
 		return
 	}
 
+	if !matchesPipeline(pipelineMsg, updateResp.GetPipeline()) {
+		pipelineChanged(&resp.Diagnostics, pipelineMsg.GetRef().GetSlug())
+		return
+	}
+
 	// Save state before polling so a poll failure doesn't leave state
 	// describing the pre-update pipeline.
 	resp.Diagnostics.Append(data.Set(ctx, updateResp.GetPipeline())...)
@@ -415,62 +443,95 @@ func (r *ResourceForwardingPipeline) Update(ctx context.Context, req resource.Up
 		return
 	}
 
-	pipeline, pollDiags := awaitPipelineActive(ctx, r.Client, pipelineMsg.GetRef())
+	// The spec write advances updated_at but carries the previous connector
+	// state. Use the original timestamp because Terraform state loses subseconds.
+	written := updateResp.GetPipeline().GetStatus().GetUpdatedAt()
+	if written.CheckValid() != nil {
+		resp.Diagnostics.AddError("Missing pipeline update timestamp", "The API accepted the update without a valid updated_at. Check the pipeline status before retrying.")
+		return
+	}
+	pipeline, pollDiags := awaitPipelineActive(ctx, r.Client, pipelineMsg, written)
 	r.recordPipelineOutcome(ctx, &data, pipeline, pollDiags, &resp.State, &resp.Diagnostics)
 }
 
-// awaitPipelineActive polls the pipeline to a terminal state. It returns the
-// last pipeline it saw even when it returns an error, so the caller can record
-// the failing status — state_message is the only explanation of which
-// connector failed.
-func awaitPipelineActive(ctx context.Context, client *coreweave.Client, ref *typesv1beta1.ForwardingPipelineRef) (*typesv1beta1.ForwardingPipeline, diag.Diagnostics) {
+func pipelineChanged(diagnostics *diag.Diagnostics, slug string) {
+	diagnostics.AddError("Pipeline changed during reconciliation", fmt.Sprintf("The API returned a different configuration for pipeline %q. Check for concurrent changes.", slug))
+}
+
+func matchesPipeline(want, got *typesv1beta1.ForwardingPipeline) bool {
+	a, b := want.GetSpec(), got.GetSpec()
+	if want.GetRef().GetSlug() != got.GetRef().GetSlug() || a.GetEnabled() != b.GetEnabled() ||
+		a.GetSource().GetSlug() != b.GetSource().GetSlug() || a.GetDestination().GetSlug() != b.GetDestination().GetSlug() {
+		return false
+	}
+	zones := make(map[string]bool, len(a.GetZoneSlugs()))
+	for _, zone := range a.GetZoneSlugs() {
+		zones[strings.ToLower(zone)] = true
+	}
+	for _, zone := range b.GetZoneSlugs() {
+		key := strings.ToLower(zone)
+		if !zones[key] {
+			return false
+		}
+		delete(zones, key)
+	}
+	return len(zones) == 0
+}
+
+// Poll synchronously so cancellation cannot race the last observation saved to state.
+// A later status write is the best available signal. The API has no generation ID.
+func awaitPipelineActive(ctx context.Context, client *coreweave.Client, want *typesv1beta1.ForwardingPipeline, written *timestamppb.Timestamp) (*typesv1beta1.ForwardingPipeline, diag.Diagnostics) {
 	var diagnostics diag.Diagnostics
-	var lastSeen *typesv1beta1.ForwardingPipeline
-
-	pollConf := retry.StateChangeConf{
-		Pending: []string{
-			typesv1beta1.ForwardingPipelineState_FORWARDING_PIPELINE_STATE_PENDING.String(),
-		},
-		Target: []string{
-			typesv1beta1.ForwardingPipelineState_FORWARDING_PIPELINE_STATE_ACTIVE.String(),
-		},
-		Refresh: func() (result any, state string, err error) {
-			getResp, err := client.GetPipeline(ctx, &clusterv1beta1.GetPipelineRequest{
-				Ref: ref,
-			})
-			if err != nil {
-				return nil, typesv1beta1.ForwardingPipelineState_FORWARDING_PIPELINE_STATE_UNSPECIFIED.String(), err
+	var last *typesv1beta1.ForwardingPipeline
+	slug := want.GetRef().GetSlug()
+	fresh := written == nil
+	delay := time.Second
+	for {
+		result, err := client.GetPipeline(ctx, &clusterv1beta1.GetPipelineRequest{Ref: want.GetRef()})
+		if err != nil {
+			if ctx.Err() != nil {
+				break
 			}
-
-			pipeline := getResp.GetPipeline()
-			lastSeen = pipeline
-			status := pipeline.GetStatus()
-
-			// ERROR is terminal. A pipeline fans out to one connector per source
-			// Kafka cluster, so this is how a partial failure arrives.
-			if status.GetState() == typesv1beta1.ForwardingPipelineState_FORWARDING_PIPELINE_STATE_ERROR {
-				return pipeline, status.GetState().String(), fmt.Errorf("pipeline %q entered state %s: %s",
-					ref.GetSlug(), status.GetState().String(), pipelineStateMessage(status))
+			coreweave.HandleAPIError(ctx, err, &diagnostics)
+			return last, diagnostics
+		}
+		pipeline := result.GetPipeline()
+		if pipeline.GetRef().GetSlug() == slug {
+			last = pipeline
+		}
+		if !matchesPipeline(want, pipeline) {
+			pipelineChanged(&diagnostics, slug)
+			return last, diagnostics
+		}
+		status := pipeline.GetStatus()
+		updated := status.GetUpdatedAt()
+		fresh = written == nil || (updated.CheckValid() == nil && updated.AsTime().After(written.AsTime()))
+		if fresh {
+			switch {
+			case status.GetState() == typesv1beta1.ForwardingPipelineState_FORWARDING_PIPELINE_STATE_ACTIVE:
+				return last, diagnostics
+			case status.GetState() == typesv1beta1.ForwardingPipelineState_FORWARDING_PIPELINE_STATE_PENDING:
+			// Continue waiting for a terminal state.
+			default:
+				diagnostics.AddError("Pipeline did not become active", fmt.Sprintf("Pipeline %q entered state %s: %s", slug, status.GetState(), pipelineStateMessage(status)))
+				return last, diagnostics
 			}
-
-			return pipeline, status.GetState().String(), nil
-		},
-		Timeout: coretf.PollTimeout(ctx, pipelineTimeout),
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(delay):
+			delay = min(2*delay, 10*time.Second)
+			continue
+		}
+		break
 	}
-
-	rawPipeline, err := pollConf.WaitForStateContext(ctx)
-	if err != nil {
-		coreweave.HandleAPIError(ctx, err, &diagnostics)
-		return lastSeen, diagnostics
+	if !fresh {
+		diagnostics.AddError("Pipeline reconciliation not confirmed", fmt.Sprintf("The API accepted the update to %q but no newer status was observed before polling ended (%v). Check the connectors. A subsequent plan may show no changes.", slug, ctx.Err()))
+	} else {
+		status := last.GetStatus()
+		diagnostics.AddError("Pipeline did not become active", fmt.Sprintf("Stopped waiting for pipeline %q (%v). Last state %s. %s", slug, ctx.Err(), status.GetState(), pipelineStateMessage(status)))
 	}
-
-	pipeline, ok := rawPipeline.(*typesv1beta1.ForwardingPipeline)
-	if !ok {
-		diagnostics.AddError("Unexpected poll result", fmt.Sprintf("unexpected type %T when waiting for forwarding pipeline", rawPipeline))
-		return lastSeen, diagnostics
-	}
-
-	return pipeline, diagnostics
+	return last, diagnostics
 }
 
 // pipelineStateMessage returns the server's explanation for the current state,

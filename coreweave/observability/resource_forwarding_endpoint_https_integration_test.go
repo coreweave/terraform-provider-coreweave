@@ -8,8 +8,6 @@ import (
 
 	clusterv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/svc/cluster/v1beta1"
 	typesv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/types/v1beta1"
-	"connectrpc.com/connect/v2"
-	"connectrpc.com/connect/v2/connectproto"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability/internal/model"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
@@ -20,18 +18,16 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/statecheck"
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 	"github.com/stretchr/testify/require"
-	"google.golang.org/genproto/googleapis/rpc/errdetails"
 )
 
-func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
-	t.Parallel()
+func TestForwardingEndpointHTTPSIntegration(t *testing.T) {
+	service := startRelay(t)
+	defer service.checkEmpty(t)
 
 	// invalid_config asserts the plan-time validators reject what buf.validate
 	// would otherwise only reject at apply. Every step here fails before any
 	// resource is created, so nothing needs sweeping.
 	t.Run("invalid_config", func(t *testing.T) {
-		t.Parallel()
-
 		token := testToken(t)
 		resourceName := fmt.Sprintf("test_acc_https_invalid_%s", token)
 
@@ -99,10 +95,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				resource.ParallelTest(t, resource.TestCase{
+				resource.UnitTest(t, resource.TestCase{
 					ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-					PreCheck:                 func() { setAccEnvDefaults() },
-					CheckDestroy:             checkDestroyed(t),
 					Steps: []resource.TestStep{
 						{
 							Config:      renderHTTPSEndpointResource(resourceName, tc.model),
@@ -116,6 +110,7 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 	})
 
 	t.Run("lifecycle", func(t *testing.T) {
+		defer service.checkReads(t)
 		token := testToken(t)
 		resourceName := fmt.Sprintf("test_acc_https_%s", token)
 		fullResourceName := fmt.Sprintf("%s.%s", httpsEndpointResourceName, resourceName)
@@ -128,10 +123,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 			Endpoint: types.StringValue(testHTTPSEndpointURL),
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "initial HTTPS forwarding endpoint",
@@ -153,11 +146,7 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 						},
 					},
 				}),
-				// Updates the endpoint URL rather than display_name. UpdateEndpoint
-				// rejects any changed display_name as immutable, though the proto
-				// marks it REQUIRED and reserves "cannot be changed after creation"
-				// for the config oneof. Restore display_name here once the server
-				// stops rejecting it; it is the more natural thing to assert.
+
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "update endpoint url (update)",
 					ResourceName: resourceName,
@@ -233,10 +222,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 			},
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "initial HTTPS endpoint with TLS",
@@ -304,10 +291,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 			Compression: types.StringValue(typesv1beta1.HTTPSConfig_COMPRESSION_TYPE_GZIP.String()),
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "create with gzip compression",
@@ -392,10 +377,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 		})
 		var afterCreate time.Time
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "create with basic auth credentials",
@@ -420,10 +403,7 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 					TestName:     "changed secret without a version bump is a no-op (PRESERVE)",
 					ResourceName: resourceName,
 					// Carries a spec change alongside the secret so the step proves a
-					// spec update does not rewrite credentials. That was display_name
-					// until the server began rejecting it as immutable; compression is
-					// equivalent here and, unlike the endpoint URL, is not an input to
-					// the credential AAD.
+					// spec update does not rewrite credentials.
 					Model: with(baseModel, func(m *model.ForwardingEndpointHTTPS) {
 						m.Compression = types.StringValue("COMPRESSION_TYPE_GZIP")
 						m.Credentials = &model.HTTPSCredentials{
@@ -452,42 +432,6 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "change the URL and rotate the secret with a credentials version bump (REPLACE)",
 					ResourceName: resourceName,
-					PreConfig: func() {
-						// Send PRESERVE directly because the Terraform plan never reaches UpdateEndpoint.
-						ctx := t.Context()
-						client := testClient(t)
-						ref := &typesv1beta1.ForwardingEndpointRef{Slug: baseModel.Slug.ValueString()}
-						spec := &typesv1beta1.ForwardingEndpointSpec{DisplayName: baseModel.DisplayName.ValueString()}
-						spec.SetHttps(&typesv1beta1.HTTPSConfig{Endpoint: newURL})
-
-						_, err := client.UpdateEndpoint(ctx, &clusterv1beta1.UpdateEndpointRequest{
-							Ref:              ref,
-							Spec:             spec,
-							CredentialAction: clusterv1beta1.UpdateEndpointRequest_CREDENTIAL_ACTION_PRESERVE,
-						})
-						var apiErr *connect.Error
-						require.ErrorAs(t, err, &apiErr)
-						require.Equal(t, connect.CodeInvalidArgument, apiErr.Code())
-
-						var fields []string
-						for _, detail := range apiErr.Details() {
-							value, err := connectproto.UnmarshalErrorDetail(detail)
-							require.NoError(t, err)
-							if badRequest, ok := value.(*errdetails.BadRequest); ok {
-								for _, violation := range badRequest.GetFieldViolations() {
-									fields = append(fields, violation.GetField())
-								}
-							}
-						}
-						require.Contains(t, fields, "spec.config")
-
-						response, err := client.GetEndpoint(ctx, &clusterv1beta1.GetEndpointRequest{Ref: ref})
-						require.NoError(t, err)
-						endpoint := response.GetEndpoint()
-						require.Equal(t, testHTTPSEndpointURL, endpoint.GetSpec().GetHttps().GetEndpoint())
-						require.True(t, endpoint.GetStatus().GetCredentialsConfigured())
-						require.Equal(t, afterCreate, endpoint.GetStatus().GetCredentialsUpdatedAt().AsTime())
-					},
 					Model: with(changedURL, func(m *model.ForwardingEndpointHTTPS) {
 						m.CredentialsVersion = types.Int64Value(2)
 						m.Credentials = &model.HTTPSCredentials{
@@ -611,10 +555,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 
 		var afterCreate time.Time
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "create with header auth credentials",
@@ -747,10 +689,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				resource.ParallelTest(t, resource.TestCase{
+				resource.UnitTest(t, resource.TestCase{
 					ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-					PreCheck:                 func() { setAccEnvDefaults() },
-					CheckDestroy:             checkDestroyed(t),
 					Steps: []resource.TestStep{
 						{
 							Config:      renderHTTPSEndpointResource(resourceName, tc.model),
@@ -782,10 +722,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 			Endpoint: types.StringValue(testHTTPSEndpointURL),
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				{
 					// Created with basic auth outside Terraform, the way an
@@ -865,10 +803,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 			Endpoint: types.StringValue(testHTTPSEndpointURL),
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "create without credentials",
@@ -927,10 +863,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 			Endpoint: types.StringValue(testHTTPSEndpointURL),
 		}
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "create the endpoint to be deleted out of band",
@@ -963,8 +897,6 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 		})
 	})
 
-	// Fails until the API allows display_name to change.
-	// TODO: fold into lifecycle and drop its endpoint-URL workaround once green.
 	t.Run("display_name_rename", func(t *testing.T) {
 		token := testToken(t)
 		resourceName := fmt.Sprintf("test_acc_https_rename_%s", token)
@@ -980,10 +912,8 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 
 		const renamed = "Renamed HTTPS Endpoint"
 
-		resource.ParallelTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "create the endpoint to rename",

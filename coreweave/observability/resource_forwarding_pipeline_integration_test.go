@@ -23,30 +23,14 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestForwardingPipelineAcceptance runs the pipeline cases against a live API.
-// They need an organization whose registered clusters are lab-only, and they run
-// serially; both constraints are explained on TestForwardingPipeline in
-// resource_forwarding_pipeline_test.go, the umbrella this suite shares a prefix
-// with.
-func TestForwardingPipelineAcceptance(t *testing.T) {
-	t.Parallel()
+func TestForwardingPipelineIntegration(t *testing.T) {
+	service := startRelay(t)
+	defer service.checkEmpty(t)
 
 	t.Run("invalid_config", testForwardingPipelineInvalidConfig)
-	t.Run("lifecycle", testForwardingPipelineLifecycle)
+	t.Run("lifecycle", service.testForwardingPipelineLifecycle)
 }
 
-// runForwardingPipelineAcceptanceTest runs one pipeline case serially, which is
-// what stops concurrent connector mutations from triggering Kafka rebalances in
-// one another's status checks.
-func runForwardingPipelineAcceptanceTest(t *testing.T, testCase resource.TestCase) {
-	t.Helper()
-
-	//nolint:forbidigo // serial Kafka Connect constraint, see TestForwardingPipelineAcceptance
-	resource.Test(t, testCase)
-}
-
-// testForwardingPipelineInvalidConfig covers configurations rejected before any
-// API call is made, so these are safe against any organization.
 func testForwardingPipelineInvalidConfig(t *testing.T) {
 	token := testToken(t)
 	resourceName := "invalid_config"
@@ -96,10 +80,8 @@ func testForwardingPipelineInvalidConfig(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			runForwardingPipelineAcceptanceTest(t, resource.TestCase{
+			resource.UnitTest(t, resource.TestCase{
 				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-				PreCheck:                 func() { setAccEnvDefaults() },
-				CheckDestroy:             checkDestroyed(t),
 				Steps: []resource.TestStep{
 					{
 						Config:      renderForwardingPipelineResource(t, resourceName, tc.model, nil),
@@ -112,101 +94,11 @@ func testForwardingPipelineInvalidConfig(t *testing.T) {
 	}
 }
 
-func testForwardingPipelineLifecycle(t *testing.T) {
+func (s *relayService) testForwardingPipelineLifecycle(t *testing.T) {
 	token := testToken(t)
 
-	t.Run("stream_to_endpoint_matrix", func(t *testing.T) {
-		streamsByStreamType := map[StreamType][]string{
-			StreamTypeMetrics: metricsStreams,
-			StreamTypeLogs:    matrixLogsStreams,
-		}
-
-		// Metrics streams have no endpoint type the provider can create today;
-		// Prometheus remote write is the only destination the API accepts for
-		// them, and that resource is not implemented yet.
-		validEndpointsByStreamType := map[StreamType][]EndpointType{
-			StreamTypeMetrics: {},
-			StreamTypeLogs:    {EndpointTypeHTTPS, EndpointTypeS3},
-		}
-
-		for streamType, streamSlugs := range streamsByStreamType {
-			for _, streamSlug := range streamSlugs {
-				for _, endpointType := range validEndpointsByStreamType[streamType] {
-					testName := fmt.Sprintf("%s_to_%s", streamSlug, endpointType)
-
-					t.Run(testName, func(t *testing.T) {
-						resourceName := fmt.Sprintf("%s_to_%s", streamSlug, endpointType)
-						fullResourceName := fmt.Sprintf("%s.%s", pipelineResourceName, resourceName)
-
-						// We end up creating many endpoint slugs that are illegally long, so we need to shorten them
-						endpointSlug := slugify(fmt.Sprintf("p-%s-%s", streamSlug, endpointType), token)
-						if len(endpointSlug) > endpointSlugMaxTestLength {
-							endpointSlug = slugify(fmt.Sprintf("p-%s-%s", shorten(streamSlug), string(endpointType)), token)
-						}
-						if len(endpointSlug) > endpointSlugMaxTestLength {
-							endpointSlug = slugify(fmt.Sprintf("p-%s-%s", shorten(streamSlug), shorten(string(endpointType))), token)
-						}
-
-						var endpoint any
-						switch endpointType {
-						case EndpointTypeHTTPS:
-							endpoint = createHTTPSEndpoint(t, endpointSlug)
-						case EndpointTypeS3:
-							endpoint = createS3Endpoint(t, endpointSlug)
-						}
-
-						pipelineSlug := slugify(fmt.Sprintf("pipe-%s-%s", streamSlug, endpointType), token)
-
-						// Always scope to the lab zone. A pipeline fans out one connector
-						// per Kafka cluster holding the stream's topics, so an unscoped
-						// pipeline creates connectors in whatever production zones the org
-						// reaches -- which an acceptance test may not do. It also fails
-						// there: production and QA seal endpoint credentials with
-						// different keys, so a credentialed endpoint dies on crypto/rsa:
-						// decryption error after the ten minute poll timeout.
-						pipeline := &model.ForwardingPipeline{
-							Slug:            types.StringValue(pipelineSlug),
-							SourceSlug:      types.StringValue(streamSlug),
-							DestinationSlug: types.StringValue(endpointSlug),
-							Enabled:         types.BoolValue(true),
-							ZoneSlugs:       zoneSlugSet(t, testLabZoneSlug),
-						}
-
-						runForwardingPipelineAcceptanceTest(t, resource.TestCase{
-							ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-							PreCheck:                 func() { setAccEnvDefaults() },
-							CheckDestroy:             checkDestroyed(t),
-							Steps: []resource.TestStep{
-								{
-									PreConfig: func() {
-										t.Logf("Creating pipeline: %s -> %s, endpoint: %s", streamSlug, endpointType, endpointSlug)
-									},
-									Config: renderForwardingPipelineResource(t, resourceName, pipeline, endpoint),
-									ConfigPlanChecks: resource.ConfigPlanChecks{
-										PreApply: []plancheck.PlanCheck{
-											plancheck.ExpectResourceAction(fullResourceName, plancheck.ResourceActionCreate),
-										},
-									},
-									ConfigStateChecks: []statecheck.StateCheck{
-										statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("slug"), knownvalue.StringExact(pipelineSlug)),
-										statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("source_slug"), knownvalue.StringExact(streamSlug)),
-										statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("destination_slug"), knownvalue.StringExact(endpointSlug)),
-										statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("enabled"), knownvalue.Bool(true)),
-										statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("zone_slugs"), knownvalue.SetExact([]knownvalue.Check{
-											knownvalue.StringExact(testLabZoneSlug),
-										})),
-										statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("state"), knownvalue.StringExact(typesv1beta1.ForwardingPipelineState_FORWARDING_PIPELINE_STATE_ACTIVE.String())),
-									},
-								},
-							},
-						})
-					})
-				}
-			}
-		}
-	})
-
 	t.Run("crud", func(t *testing.T) {
+		defer s.checkReads(t)
 		resourceName := "lifecycle"
 		fullResourceName := fmt.Sprintf("%s.%s", pipelineResourceName, resourceName)
 
@@ -222,14 +114,12 @@ func testForwardingPipelineLifecycle(t *testing.T) {
 			Slug:            types.StringValue(pipelineSlug),
 			SourceSlug:      types.StringValue(streamSlug),
 			DestinationSlug: types.StringValue(endpointSlug),
-			Enabled:         types.BoolValue(true),
+			Enabled:         types.BoolNull(),
 			ZoneSlugs:       types.SetNull(types.StringType),
 		}
 
-		runForwardingPipelineAcceptanceTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				{
 					PreConfig: func() { t.Log("Step 1: Create pipeline (enabled)") },
@@ -254,51 +144,6 @@ func testForwardingPipelineLifecycle(t *testing.T) {
 					},
 				},
 				{
-					// enabled is stored and echoed but the forwarding workflow never
-					// reads it, so this asserts the round trip only. It does not
-					// assert that forwarding stopped, because it does not.
-					PreConfig: func() { t.Log("Step 3: Disable pipeline (stored, not enforced)") },
-					Config: renderForwardingPipelineResource(t, resourceName, with(pipeline, func(p *model.ForwardingPipeline) {
-						p.Enabled = types.BoolValue(false)
-					}), endpoint),
-					ConfigPlanChecks: resource.ConfigPlanChecks{
-						PreApply: []plancheck.PlanCheck{
-							plancheck.ExpectResourceAction(fullResourceName, plancheck.ResourceActionUpdate),
-						},
-					},
-					ConfigStateChecks: []statecheck.StateCheck{
-						statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("enabled"), knownvalue.Bool(false)),
-					},
-				},
-				{
-					PreConfig: func() { t.Log("Step 4: Re-enable pipeline") },
-					Config:    renderForwardingPipelineResource(t, resourceName, pipeline, endpoint),
-					ConfigPlanChecks: resource.ConfigPlanChecks{
-						PreApply: []plancheck.PlanCheck{
-							plancheck.ExpectResourceAction(fullResourceName, plancheck.ResourceActionUpdate),
-						},
-					},
-					ConfigStateChecks: []statecheck.StateCheck{
-						statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("enabled"), knownvalue.Bool(true)),
-					},
-				},
-				{
-					// Omitting enabled must stay null rather than being overwritten
-					// with the server's false, or the apply fails with "provider
-					// produced inconsistent result after apply".
-					PreConfig: func() { t.Log("Step 5: Omit enabled entirely") },
-					Config: renderForwardingPipelineResource(t, resourceName, with(pipeline, func(p *model.ForwardingPipeline) {
-						p.Enabled = types.BoolNull()
-					}), endpoint),
-					ConfigStateChecks: []statecheck.StateCheck{
-						statecheck.ExpectKnownValue(fullResourceName, tfjsonpath.New("enabled"), knownvalue.Null()),
-					},
-				},
-				{
-					PreConfig: func() { t.Log("Step 6: Import") },
-					Config:    renderForwardingPipelineResource(t, resourceName, pipeline, endpoint),
-				},
-				{
 					ResourceName:      fullResourceName,
 					ImportState:       true,
 					ImportStateId:     pipelineSlug,
@@ -306,15 +151,6 @@ func testForwardingPipelineLifecycle(t *testing.T) {
 					// The resource has no id attribute; slug is the identity the
 					// import passthrough reads, so verification has to match on it.
 					ImportStateVerifyIdentifierAttribute: "slug",
-					// enabled is Optional with no default, so an imported pipeline
-					// reads it as null regardless of what the server stored.
-					//
-					// updated_at moves on its own: the reconcile workflow writes
-					// pipeline state once its connectors settle, which lands after
-					// the apply returns, so comparing it across an import is a race
-					// rather than an assertion. Observed differing by one second.
-					// state and state_message are deliberately still verified.
-					ImportStateVerifyIgnore: []string{"enabled", "updated_at"},
 				},
 				{
 					// UpdatePipeline accepts a new destination, so repointing is an
@@ -325,7 +161,7 @@ func testForwardingPipelineLifecycle(t *testing.T) {
 					// holding the slug would put two addresses on one server object,
 					// and dropping the old endpoint would have Terraform delete it
 					// mid-repoint; both were tried and both fail.
-					PreConfig: func() { t.Log("Step 7: Repoint destination in place (no replacement)") },
+					PreConfig: func() { t.Log("Repoint destination in place (no replacement)") },
 					Config: renderForwardingPipelineResource(t, resourceName,
 						with(pipeline, func(p *model.ForwardingPipeline) {
 							p.DestinationSlug = types.StringValue(secondEndpointSlug)
@@ -362,10 +198,8 @@ func testForwardingPipelineLifecycle(t *testing.T) {
 			ZoneSlugs:       zoneSlugSet(t, testLabZoneSlug),
 		}
 
-		runForwardingPipelineAcceptanceTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				{
 					PreConfig: func() { t.Log("create a zone-scoped pipeline") },
@@ -410,10 +244,8 @@ func testForwardingPipelineLifecycle(t *testing.T) {
 			ZoneSlugs:       types.SetNull(types.StringType),
 		}
 
-		runForwardingPipelineAcceptanceTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				{
 					PreConfig: func() { t.Log("create the pipeline") },
@@ -458,10 +290,8 @@ func testForwardingPipelineLifecycle(t *testing.T) {
 			ZoneSlugs:       types.SetNull(types.StringType),
 		}
 
-		runForwardingPipelineAcceptanceTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				{
 					PreConfig: func() { t.Log("create the pipeline to be deleted out of band") },
@@ -517,10 +347,8 @@ func testForwardingPipelineLifecycle(t *testing.T) {
 			ZoneSlugs:       types.SetNull(types.StringType),
 		}
 
-		runForwardingPipelineAcceptanceTest(t, resource.TestCase{
+		resource.UnitTest(t, resource.TestCase{
 			ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-			PreCheck:                 func() { setAccEnvDefaults() },
-			CheckDestroy:             checkDestroyed(t),
 			Steps: []resource.TestStep{
 				{
 					PreConfig: func() { t.Log("Testing pipeline creation with invalid stream") },

@@ -4,11 +4,17 @@ page_title: "coreweave_observability_telemetry_relay_pipeline Resource - corewea
 subcategory: ""
 description: |-
   CoreWeave Telemetry Relay forwarding pipeline. Connects a telemetry stream to a forwarding endpoint.
+  Import an existing slug before managing it. Avoid concurrent creates with the same slug. The API can return an existing object, and the provider cannot distinguish identical configurations.
+  Apply endpoint changes separately and check connector health before updating the pipeline. The API can combine overlapping updates. A newer active status cannot prove which configuration was applied. If the update times out, inspect the connectors even if the next plan shows no changes.
 ---
 
 # coreweave_observability_telemetry_relay_pipeline (Resource)
 
 CoreWeave Telemetry Relay forwarding pipeline. Connects a telemetry stream to a forwarding endpoint.
+
+Import an existing slug before managing it. Avoid concurrent creates with the same slug. The API can return an existing object, and the provider cannot distinguish identical configurations.
+
+Apply endpoint changes separately and check connector health before updating the pipeline. The API can combine overlapping updates. A newer active status cannot prove which configuration was applied. If the update times out, inspect the connectors even if the next plan shows no changes.
 
 ## Example Usage
 
@@ -72,14 +78,14 @@ resource "coreweave_observability_telemetry_relay_pipeline" "all_active_zones" {
 
 ### Optional
 
-- `enabled` (Boolean) Whether the forwarding pipeline is enabled. **This is not currently enforced.** The value is stored and returned, but the forwarding workflow never reads it, so setting it to `false` does not stop data being forwarded. To stop forwarding today, destroy the pipeline.
+- `enabled` (Boolean) Defaults to true. The API uses this flag when propagating endpoint changes. Setting it to false does not stop forwarding and is rejected. Destroy the pipeline to stop forwarding.
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `zone_slugs` (Set of String) Restricts the pipeline to these zones. Omit to use every zone with an active cluster registration for the organization. Immutable: `UpdatePipeline` rejects any change, so editing this replaces the pipeline.
 
 ### Read-Only
 
 - `created_at` (String) The time the forwarding pipeline was created.
-- `state` (String) The current state of the forwarding pipeline. One of: `FORWARDING_PIPELINE_STATE_PENDING`, `FORWARDING_PIPELINE_STATE_ACTIVE`, `FORWARDING_PIPELINE_STATE_ERROR`, `FORWARDING_PIPELINE_STATE_STOPPED`. `FORWARDING_PIPELINE_STATE_STOPPED` is defined but never returned today, for the same reason `enabled` is not enforced.
+- `state` (String) The current state of the forwarding pipeline. One of: `FORWARDING_PIPELINE_STATE_PENDING`, `FORWARDING_PIPELINE_STATE_ACTIVE`, `FORWARDING_PIPELINE_STATE_ERROR`, `FORWARDING_PIPELINE_STATE_STOPPED`. `FORWARDING_PIPELINE_STATE_STOPPED` is reserved. Setting `enabled` does not pause a connector.
 - `state_message` (String) Additional context about the current state, most useful when `state` is `FORWARDING_PIPELINE_STATE_ERROR`.
 - `updated_at` (String) The time the forwarding pipeline was last updated.
 

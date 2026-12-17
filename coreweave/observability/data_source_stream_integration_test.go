@@ -12,8 +12,9 @@ import (
 	"github.com/hashicorp/terraform-plugin-testing/tfjsonpath"
 )
 
-func TestTelemetryStreamAcceptance(t *testing.T) {
-	t.Parallel()
+func TestTelemetryStreamIntegration(t *testing.T) {
+	service := startRelay(t)
+	defer service.checkEmpty(t)
 
 	t.Run("lifecycle", func(t *testing.T) {
 		streamTests := []struct {
@@ -36,12 +37,12 @@ func TestTelemetryStreamAcceptance(t *testing.T) {
 		for _, tt := range streamTests {
 			for _, slug := range tt.slugs {
 				t.Run(fmt.Sprintf("%s/%s", tt.streamType, slug), func(t *testing.T) {
+					defer service.checkReads(t)
 					dataSourceName := fmt.Sprintf("test_acc_%s_stream", tt.streamType)
 					fullDataSourceName := fmt.Sprintf("data.%s.%s", telemetryStreamDataSourceName, dataSourceName)
 
-					resource.ParallelTest(t, resource.TestCase{
+					resource.UnitTest(t, resource.TestCase{
 						ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
-						PreCheck:                 func() { setAccEnvDefaults() },
 						Steps: []resource.TestStep{
 							createStreamDataSourceTestStep(t, streamDataSourceTestStep{
 								TestName:       fmt.Sprintf("%s stream: %s", tt.streamType, slug),

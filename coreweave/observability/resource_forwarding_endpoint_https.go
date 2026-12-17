@@ -82,7 +82,7 @@ func (r *HTTPSForwardingEndpointResource) Schema(ctx context.Context, req resour
 	}
 
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "CoreWeave Telemetry Relay HTTPS forwarding endpoint. Forwards telemetry data to an HTTPS endpoint.\n\n## Rotating credentials\n\nCredential attributes are write-only: Terraform sends them on apply but never stores them, so they are null in both plan and state and **changing one cannot produce a diff on its own**. Use `credentials_version` to signal a rotation — increment it in the same apply that changes a credential value, and the new credentials are sent. Change a credential without incrementing it and the apply is a silent no-op: the previously stored credentials stay in place. Removing the `credentials` block clears the stored credentials; leaving it unchanged preserves them.",
+		MarkdownDescription: "CoreWeave Telemetry Relay HTTPS forwarding endpoint." + endpointNotes + " Removing a managed `credentials` block clears the stored credentials. If the API reports them missing, Terraform plans to restore them. Import leaves existing credentials unmanaged until you configure them.",
 		Attributes:          attributes,
 	}
 }
@@ -354,6 +354,13 @@ func (r *HTTPSForwardingEndpointResource) Read(ctx context.Context, req resource
 	resp.Diagnostics.Append(data.Set(endpoint)...)
 	if resp.Diagnostics.HasError() {
 		return
+	}
+
+	// Only a refresh can invalidate the ownership marker. Losing it and the
+	// version makes Terraform plan a replacement of the missing credentials.
+	if status := endpoint.GetStatus(); status != nil && !status.GetCredentialsConfigured() && data.Credentials != nil {
+		data.Credentials = nil
+		data.CredentialsVersion = types.Int64Null()
 	}
 
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
