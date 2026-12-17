@@ -154,11 +154,6 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 						},
 					},
 				}),
-				// Updates the endpoint URL rather than display_name. UpdateEndpoint
-				// rejects any changed display_name as immutable, though the proto
-				// marks it REQUIRED and reserves "cannot be changed after creation"
-				// for the config oneof. Restore display_name here once the server
-				// stops rejecting it; it is the more natural thing to assert.
 				createHTTPSEndpointTestStep(t, httpsEndpointTestStep{
 					TestName:     "update endpoint url (update)",
 					ResourceName: resourceName,
@@ -420,11 +415,7 @@ func TestForwardingEndpointHTTPSAcceptance(t *testing.T) {
 					// credentials are untouched, and credentials_updated_at must not move.
 					TestName:     "changed secret without a version bump is a no-op (PRESERVE)",
 					ResourceName: resourceName,
-					// Carries a spec change alongside the secret so the step proves a
-					// spec update does not rewrite credentials. That was display_name
-					// until the server began rejecting it as immutable; compression is
-					// equivalent here and, unlike the endpoint URL, is not an input to
-					// the credential AAD.
+					// Changing compression exercises an update that leaves stored credentials alone.
 					Model: testfixture.With(baseModel, func(m *model.ForwardingEndpointHTTPS) {
 						m.Compression = types.StringValue("COMPRESSION_TYPE_GZIP")
 						m.Credentials = &model.HTTPSCredentials{
