@@ -7,7 +7,7 @@ const sha = 'a'.repeat(40);
 const branch = 'release-please--branches--main';
 const repo = { owner: 'public', repo: 'fixture' };
 const repository = { full_name: 'public/fixture' };
-const expectedSuites = ['caller_identity', 'cks', 'container_registry', 'iam', 'inference', 'networking', 'object_storage'];
+const expectedSuites = ['caller_identity', 'cks', 'container_registry', 'iam', 'inference', 'networking', 'object_storage', 'observability'];
 const push = { eventName: 'push', ref: `refs/heads/${branch}`, sha, repo, payload: { after: sha, deleted: false } };
 const pr = {
   number: 8,

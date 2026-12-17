@@ -1,7 +1,7 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const releaseBranch = 'release-please--branches--main';
-const suites = ['caller_identity', 'cks', 'container_registry', 'iam', 'inference', 'networking', 'object_storage'];
+const suites = ['caller_identity', 'cks', 'container_registry', 'iam', 'inference', 'networking', 'object_storage', 'observability'];
 
 export async function resolveReleasePR(github, context, wait = sleep) {
   const { owner, repo } = context.repo;

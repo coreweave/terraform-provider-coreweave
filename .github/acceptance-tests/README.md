@@ -2,6 +2,10 @@
 
 See [Acceptance testing](../../ACCEPTANCE_TESTING.md) for local commands, naming, sweep safety, and non-blocking acceptance layout.
 
+> **Observability suite failing? Post in `#wg-telemetry-relay`** with the failing subtest, the slug and the run log.
+>
+> Only `TestForwardingPipeline` reaches Kafka Connect, so a connector that never starts or a pipeline stuck in `FORWARDING_PIPELINE_STATE_PENDING` is theirs. Endpoints are database-only records server-side and `CheckEndpoint` runs no connectivity test, so endpoint and stream failures are usually the provider or the API itself.
+
 The `Tests` workflow validates every PR when opened, updated, or reopened. Its `PR validation` job requires compilation, lint, module consistency, unit tests, documentation generation, snapshot builds, title validation, and workflow tests. These jobs run without QA credentials.
 
 Release Please uses the `cw-release-helper-public` GitHub App to push `release-please--branches--main`. Each push starts a separate **Release acceptance** run at the pushed commit. It looks for an open PR from that branch in this repository into `main` with the same head SHA. Release Please can push before opening the PR, so the lookup retries for up to 31 seconds of waits. A missing or stale candidate stops before QA.
@@ -10,9 +14,36 @@ On the release branch’s **Release acceptance** run, check the commit SHA, clic
 
 During rollout, allow the release App to create and update `release-please--branches--main` and activate ruleset 28027057. Once acceptance runs on pushes, remove the `refs/pull/*/merge` allowance from QA and keep only the release branch. This prevents other PR workflows from requesting QA credentials.
 
-All seven suites run for each eligible release commit, including changes that only update the release manifest. Each suite holds its `acceptance-test-<suite>` lock through the sweep and both test jobs. After the sweep, the blocking and non-blocking tests can run in parallel. Reviewers can approve QA jobs already waiting in the same run together. Jobs reaching QA later can prompt again.
+All eight suites run for each eligible release commit, including changes that only update the release manifest. Each suite holds its `acceptance-test-<suite>` lock through the sweep and both test jobs. After the sweep, the blocking and non-blocking tests can run in parallel. Reviewers can approve QA jobs already waiting in the same run together. Jobs reaching QA later can prompt again.
 
 Each QA job verifies the PR still points to the pushed SHA before checkout and before its resource command. Reject pending deployments for superseded revisions to clear their suite queues. Commands already running finish their cleanup. The `Release acceptance` result requires successful PR selection and blocking acceptance across the entire matrix.
+
+## Local Observability acceptance
+
+Run `./acceptance_tests observability` with the Telemetry Relay QA token before merging changes that need live verification. GitHub's QA environment permits the release branch.
+
+## Credentials
+
+| Where | Token | Organization |
+|---|---|---|
+| CI | `COREWEAVE_API_TOKEN`, `QA` environment | shared across release suites |
+| Local | `COREWEAVE_OBSERVABILITY_API_TOKEN` | Telemetry Relay QA |
+
+Local runs never use the shared token: the sweeper deletes every endpoint and pipeline matching the Observability acceptance test prefix in the token's organization, which would hit an in-flight CI run.
+
+Either organization must be lab-only with exactly one registered cluster, in `US-LAB-01A`. A pipeline creates one connector per source Kafka cluster holding the stream's topics, so a production footprint would get real connectors in a production zone; no registration at all fails `CreatePipeline`'s precondition. Access is granted rather than self-served — ask in the team's internal channel.
+
+An expired token fails as `401` on the first API call, which reads as a broken test rather than a lapsed credential.
+
+Confirm an organization is lab-only by listing its streams and checking every `zones_active`:
+
+```sh
+curl -s -X POST "$COREWEAVE_API_ENDPOINT/coreweave.telemetryrelay.svc.cluster.v1beta1.TelemetryRelayService/ListStreams" \
+  -H "Authorization: Bearer $COREWEAVE_OBSERVABILITY_API_TOKEN" \
+  -H 'Content-Type: application/json' -H 'Connect-Protocol-Version: 1' -d '{}'
+```
+
+`Connect-Protocol-Version` is required. Without it the request 404s and the 404 surfaces as `TELEMETRYRELAY_ENDPOINT_NOT_FOUND`, which reads like a missing forwarding endpoint rather than a missing route.
 
 ## Non-blocking acceptance
 
