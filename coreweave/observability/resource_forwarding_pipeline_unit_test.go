@@ -1,14 +1,12 @@
 package observability_test
 
 import (
-	"context"
 	"embed"
 	"fmt"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability/internal/testfixture"
 	"strings"
 	"testing"
 
-	clusterv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/svc/cluster/v1beta1"
 	typesv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/types/v1beta1"
 	"buf.build/go/protovalidate"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability"
