@@ -18,9 +18,9 @@ All eight suites run for each eligible release commit, including changes that on
 
 Each QA job verifies the PR still points to the pushed SHA before checkout and before its resource command. Reject pending deployments for superseded revisions to clear their suite queues. Commands already running finish their cleanup. The `Release acceptance` result requires successful PR selection and blocking acceptance across the entire matrix.
 
-## Local Observability acceptance
+## Manual runs
 
-Run `./acceptance_tests observability` with the Telemetry Relay QA token before merging changes that need live verification. GitHub's QA environment permits the release branch.
+`Acceptance (manual)` is dispatch-only. The workflow must be on `main` before GitHub accepts a dispatch. The `QA` environment currently allows only `release-please--branches--main`, so run in-review observability acceptance locally with `./acceptance_tests observability`.
 
 ## Credentials
 
@@ -29,7 +29,7 @@ Run `./acceptance_tests observability` with the Telemetry Relay QA token before 
 | CI | `COREWEAVE_API_TOKEN`, `QA` environment | shared across release suites |
 | Local | `COREWEAVE_OBSERVABILITY_API_TOKEN` | Telemetry Relay QA |
 
-Local runs never use the shared token: the sweeper deletes every endpoint and pipeline matching the Observability acceptance test prefix in the token's organization, which would hit an in-flight CI run.
+Local runs never use the shared token: the sweeper deletes every endpoint and pipeline prefixed `test-acc-` in the token's organization, which would hit an in-flight CI run.
 
 Either organization must be lab-only with exactly one registered cluster, in `US-LAB-01A`. A pipeline creates one connector per source Kafka cluster holding the stream's topics, so a production footprint would get real connectors in a production zone; no registration at all fails `CreatePipeline`'s precondition. Access is granted rather than self-served — ask in the team's internal channel.
 
