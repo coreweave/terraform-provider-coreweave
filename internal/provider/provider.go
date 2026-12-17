@@ -16,6 +16,7 @@ import (
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/inference"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/networking"
 	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
+	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability"
 	"github.com/coreweave/terraform-provider-coreweave/coreweave/sandbox"
 	"github.com/coreweave/terraform-provider-coreweave/internal/auth"
 	"github.com/hashicorp/terraform-plugin-framework/datasource"
@@ -254,6 +255,9 @@ func (p *CoreweaveProvider) Resources(ctx context.Context) []func() resource.Res
 		containerregistry.NewNamespaceResource,
 		containerregistry.NewAccessConfigurationResource,
 		containerregistry.NewLifecyclePolicyResource,
+		observability.NewForwardingEndpointHTTPSResource,
+		observability.NewForwardingEndpointS3Resource,
+		observability.NewForwardingPipelineResource,
 	}
 }
 
@@ -271,6 +275,7 @@ func (p *CoreweaveProvider) DataSources(ctx context.Context) []func() datasource
 		containerregistry.NewNamespaceDataSource,
 		containerregistry.NewNamespacesDataSource,
 		containerregistry.NewZonesDataSource,
+		observability.NewTelemetryStreamDataSource,
 	}
 }
 

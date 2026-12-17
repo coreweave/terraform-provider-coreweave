@@ -171,6 +171,16 @@ Several of them loop over both child resources, `access_configuration` and `life
 | --- | --- | --- | --- |
 | `coreweave_sandbox_managed_runner` | TF: [`resource_managed_runner_integration_test.go`](coreweave/sandbox/resource_managed_runner_integration_test.go). `TestManagedRunnerLegacyNetworkPolicyMigration` covers migration without a remote rewrite. `TestManagedRunnerImportAndReplacement` covers zone replacement. `TestManagedRunnerDriftAndRemoteDeletion` covers drift and recreation. `TestManagedRunnerStaleEtag` covers stale etags without a retry. `TestManagedRunnerMissingDuringUpdate` covers a missing runner. Go: [`runner_model_test.go`](coreweave/sandbox/runner_model_test.go) and [`network_aliases_test.go`](coreweave/sandbox/network_aliases_test.go). | None. Sandbox has no live suite. | No local lifecycle gap. Deployed runner behavior is untested before release. Owner: Cloud Platform API team (`@coreweave/cloud-platform-api-team`, the repository's code owner). No tracking issue exists yet. |
 
+### Telemetry Relay (`coreweave/observability`)
+
+[Local Connect service and regression tests](coreweave/observability/relay_integration_test.go) exercise the generated client with Terraform. [Release cases](coreweave/observability/relay_acceptance_test.go) are non-blocking until verified in QA.
+
+| Resource | PR coverage | Live | Remaining risk |
+| --- | --- | --- | --- |
+| `coreweave_observability_telemetry_relay_endpoint_https` | TF `TestForwardingEndpointHTTPSIntegration`, `TestRelayCreateGuard` and `TestRelayCredentialRepair` cover validation, import, drift, disappearance, rename, TLS, compression and credential actions. | `relay_credentials` and `relay_pipeline` | No delivery check. An out-of-band secret replacement is opaque. |
+| `coreweave_observability_telemetry_relay_endpoint_s3` | TF `TestForwardingEndpointS3Integration` covers lifecycle, import, disappearance, session tokens and denied rotation. | `relay_s3` | Successful rotation needs keys authorized for the bucket. |
+| `coreweave_observability_telemetry_relay_pipeline` | TF `TestForwardingPipelineIntegration`, `TestRelayRejectDisable` and `TestRelayPipelineUpdate` cover validation, import, replacement, disappearance, repoint and stale status. Go `TestPipelineReconciliation` covers deadlines and concurrent changes. | `relay_pipeline` | One lab stream and HTTPS sink exercise provisioning. Connector delivery across all stream and sink combinations is outside provider coverage. |
+
 ## Data sources
 
 | Data source | Covered on every PR | Live | Remaining risk and owner |
@@ -187,11 +197,12 @@ Several of them loop over both child resources, `access_configuration` and `life
 | `coreweave_container_registry_namespace` | Protocol: `TestDiscoveryProtocol` in [`resource_common_test.go`](coreweave/container_registry/resource_common_test.go). | `TestAccNamespaceDataSource` in [`data_source_namespace_test.go`](coreweave/container_registry/data_source_namespace_test.go). | No local gap. Live purpose: [CLDAPI-1084](https://coreweave.atlassian.net/browse/CLDAPI-1084). |
 | `coreweave_container_registry_namespaces` | Protocol: `TestDiscoveryProtocol`. Go: `TestPagination` in [`content_test.go`](coreweave/container_registry/content_test.go) calls `listNamespaces` directly. | `TestAccNamespacesDataSource` in [`data_source_namespaces_test.go`](coreweave/container_registry/data_source_namespaces_test.go). | A later-page namespace in data-source state is unverified. [CLDAPI-1084](https://coreweave.atlassian.net/browse/CLDAPI-1084). |
 | `coreweave_container_registry_zones` | Protocol: `TestDiscoveryProtocol`. | `TestAccZonesDataSource` in [`data_source_zones_test.go`](coreweave/container_registry/data_source_zones_test.go). | Zone values, sort order and failed reads aren't asserted. [CLDAPI-1084](https://coreweave.atlassian.net/browse/CLDAPI-1084). |
+| `coreweave_observability_telemetry_relay_stream` | TF `TestTelemetryStreamIntegration` reads logs and metrics from local fixtures. | `relay_pipeline` | Stream availability depends on cluster registration. |
 
 ## Live acceptance baseline
 
 Ordinary PRs run zero QA jobs.
-Release PRs select all seven suites for parallel execution in the [release acceptance matrix](.github/workflows/release-acceptance.yml).
+Release PRs select all eight suites for parallel execution in the [release acceptance matrix](.github/workflows/release-acceptance.yml).
 
 ### Cases, steps and resource operations
 
@@ -227,10 +238,13 @@ The service account is created, updated, replaced by a taint and destroyed, for 
 | `inference` | 7 | 16 | 7 | 17 |
 | `container_registry` | 10 | 30 | 24 | 37 |
 | `iam` | 2 | 9 | 5 | 8 |
+| `observability` (non-blocking) | 3 | 5 | 4 | 9 |
 | **Required total** | **49** | **174** | **114** | **221** |
 
 `caller_identity` and the three Inference `*_parameters` cases only read data sources, so they change no resources.
 `networking` runs seven live subtests from three test functions.
+
+Telemetry Relay uses one connector lifecycle, one HTTPS rotation and one S3 creation. Release runtime has not been measured.
 
 The estimates leave out work outside Terraform resources:
 

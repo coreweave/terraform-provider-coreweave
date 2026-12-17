@@ -10,9 +10,17 @@ On the release branch’s **Release acceptance** run, check the commit SHA, clic
 
 During rollout, allow the release App to create and update `release-please--branches--main` and activate ruleset 28027057. Once acceptance runs on pushes, remove the `refs/pull/*/merge` allowance from QA and keep only the release branch. This prevents other PR workflows from requesting QA credentials.
 
-All seven suites run for each eligible release commit, including changes that only update the release manifest. Each suite holds its `acceptance-test-<suite>` lock through the sweep and both test jobs. After the sweep, the blocking and non-blocking tests can run in parallel. Reviewers can approve QA jobs already waiting in the same run together. Jobs reaching QA later can prompt again.
+All eight suites run for each eligible release commit, including changes that only update the release manifest. Each suite holds its `acceptance-test-<suite>` lock through the sweep and both test jobs. After the sweep, the blocking and non-blocking tests can run in parallel. Reviewers can approve QA jobs already waiting in the same run together. Jobs reaching QA later can prompt again.
 
 Each QA job verifies the PR still points to the pushed SHA before checkout and before its resource command. Reject pending deployments for superseded revisions to clear their suite queues. Commands already running finish their cleanup. The `Release acceptance` result requires successful PR selection and blocking acceptance across the entire matrix.
+
+## Telemetry Relay
+
+Before enabling the suite for a release, confirm the shared QA token can list and manage Telemetry Relay endpoints and pipelines. The sweep is required even while the live tests are non-blocking. It deletes only old `tf-acc-tc-` test slugs with a random suffix, waits for each lab pipeline to disappear and skips endpoints still in use.
+
+The connector test checks that `logs-events` is active on a single cluster in `US-LAB-01A` and pins the pipeline to that zone. Coordinate cluster changes with CKS acceptance. The HTTPS destination is a reserved test address. The test checks connector provisioning and cleanup, not delivery. S3 creation stores fixture keys. Replacing those keys would probe AWS and is covered locally with a simulated denial.
+
+For connector failures, share the failing subtest, slug and sanitized log with the Telemetry Relay team in `#wg-telemetry-relay`.
 
 ## Non-blocking acceptance
 
