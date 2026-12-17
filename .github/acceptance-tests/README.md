@@ -29,7 +29,7 @@ Each QA job verifies the PR still points to the pushed SHA before checkout and b
 | CI | `COREWEAVE_API_TOKEN`, `QA` environment | shared across release suites |
 | Local | `COREWEAVE_OBSERVABILITY_API_TOKEN` | Telemetry Relay QA |
 
-Local runs never use the shared token: the sweeper deletes every endpoint and pipeline prefixed `test-acc-` in the token's organization, which would hit an in-flight CI run.
+Use the dedicated Telemetry Relay QA token for local runs. The sweeper matches endpoint slugs beginning with `tf-acc-tc-` and pipeline slugs that also allow a stream name before that prefix. It operates in the token's organization, so sharing the CI token can sweep resources from an in-flight run.
 
 Either organization must be lab-only with exactly one registered cluster, in `US-LAB-01A`. A pipeline creates one connector per source Kafka cluster holding the stream's topics, so a production footprint would get real connectors in a production zone; no registration at all fails `CreatePipeline`'s precondition. Access is granted rather than self-served — ask in the team's internal channel.
 
