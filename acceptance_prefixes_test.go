@@ -27,6 +27,8 @@ func acceptanceSweeperPrefixes(t *testing.T) map[string]map[string]string {
 	t.Helper()
 	files, err := filepath.Glob("coreweave/*/*_test.go")
 	require.NoError(t, err)
+	observabilityFixtures := filepath.Join("coreweave", "observability", "internal", "testfixture", "fixtures.go")
+	files = append(files, observabilityFixtures)
 	prefixes := make(map[string]string)
 	for _, filename := range files {
 		file, err := parser.ParseFile(token.NewFileSet(), filename, nil, 0)
@@ -49,7 +51,11 @@ func acceptanceSweeperPrefixes(t *testing.T) map[string]map[string]string {
 					prefix, err := strconv.Unquote(literal.Value)
 					require.NoError(t, err)
 					require.NotEmpty(t, prefix)
-					key := filepath.Base(filepath.Dir(filename)) + "/" + name.Name
+					suite := filepath.Base(filepath.Dir(filename))
+					if filename == observabilityFixtures {
+						suite = "observability"
+					}
+					key := suite + "/" + name.Name
 					require.NotContains(t, prefixes, key)
 					prefixes[key] = prefix
 				}
@@ -78,6 +84,11 @@ func acceptanceSweeperPrefixes(t *testing.T) map[string]map[string]string {
 		},
 		"object_storage/AcceptanceTestPrefix": {
 			"coreweave_object_storage_bucket", "coreweave_object_storage_organization_access_policy",
+		},
+		"observability/AcceptanceTestPrefix": {
+			"coreweave_observability_telemetry_relay_endpoint_https",
+			"coreweave_observability_telemetry_relay_endpoint_s3",
+			"coreweave_observability_telemetry_relay_pipeline",
 		},
 		"container_registry/CI default": {"coreweave_container_registry_namespace"},
 	}

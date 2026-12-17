@@ -1,0 +1,252 @@
+package endpoint_test
+
+import (
+	"testing"
+
+	clusterv1beta1 "buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go/coreweave/telemetryrelay/svc/cluster/v1beta1"
+	"github.com/coreweave/terraform-provider-coreweave/coreweave/observability/internal/endpoint"
+	"github.com/hashicorp/terraform-plugin-framework/diag"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/stretchr/testify/assert"
+)
+
+// TestEndpointCredentialAction covers every branch of the credential_action
+// decision. Credentials are write-only, so they are null in both plan and
+// state and can never produce a diff themselves; these four inputs are
+// everything the provider has to go on, which makes the mapping worth pinning
+// down here rather than only against a live API.
+func TestEndpointCredentialAction(t *testing.T) {
+	t.Parallel()
+
+	const (
+		clear    = clusterv1beta1.UpdateEndpointRequest_CREDENTIAL_ACTION_CLEAR
+		preserve = clusterv1beta1.UpdateEndpointRequest_CREDENTIAL_ACTION_PRESERVE
+		replace  = clusterv1beta1.UpdateEndpointRequest_CREDENTIAL_ACTION_REPLACE
+	)
+
+	tests := []struct {
+		name  string
+		input endpoint.CredentialStatus
+		want  clusterv1beta1.UpdateEndpointRequest_CredentialAction
+	}{
+		{
+			name: "block removed while the server holds credentials clears them",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       false,
+				ServerHasCredentials: true,
+				StateHasBlock:        true,
+				PriorVersion:         types.Int64Value(1),
+				ConfigVersion:        types.Int64Null(),
+			},
+			want: clear,
+		},
+		{
+			// The import case. The server holds credentials, the config has no
+			// block, and Terraform never had one — so there is nothing the user
+			// asked to remove and an unrelated edit must not strip auth.
+			name: "credentials with no block in prior state are left alone",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       false,
+				ServerHasCredentials: true,
+				StateHasBlock:        false,
+				PriorVersion:         types.Int64Null(),
+				ConfigVersion:        types.Int64Null(),
+			},
+			want: preserve,
+		},
+		{
+			name: "block removed with nothing stored is a no-op",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       false,
+				ServerHasCredentials: false,
+				PriorVersion:         types.Int64Null(),
+				ConfigVersion:        types.Int64Null(),
+			},
+			want: preserve,
+		},
+		{
+			name: "removal wins over a bumped counter",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       false,
+				ServerHasCredentials: true,
+				StateHasBlock:        true,
+				PriorVersion:         types.Int64Value(1),
+				ConfigVersion:        types.Int64Value(2),
+			},
+			want: clear,
+		},
+		{
+			name: "credentials added to an endpoint without any are sent",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       true,
+				ServerHasCredentials: false,
+				PriorVersion:         types.Int64Null(),
+				ConfigVersion:        types.Int64Value(1),
+			},
+			want: replace,
+		},
+		{
+			name: "newly added wins over an unchanged counter",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       true,
+				ServerHasCredentials: false,
+				PriorVersion:         types.Int64Value(1),
+				ConfigVersion:        types.Int64Value(1),
+			},
+			want: replace,
+		},
+		{
+			// Import leaves credentials on the server with no block in state.
+			// The first block Terraform configures has to be sent: preserving
+			// it reports success while the configured values never leave.
+			name: "the first configured block after import replaces",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       true,
+				ServerHasCredentials: true,
+				StateHasBlock:        false,
+				PriorVersion:         types.Int64Null(),
+				ConfigVersion:        types.Int64Null(),
+			},
+			want: replace,
+		},
+		{
+			name: "a bumped counter rotates",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       true,
+				ServerHasCredentials: true,
+				StateHasBlock:        true,
+				PriorVersion:         types.Int64Value(1),
+				ConfigVersion:        types.Int64Value(2),
+			},
+			want: replace,
+		},
+		{
+			name: "introducing the counter rotates",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       true,
+				ServerHasCredentials: true,
+				StateHasBlock:        true,
+				PriorVersion:         types.Int64Null(),
+				ConfigVersion:        types.Int64Value(1),
+			},
+			want: replace,
+		},
+		{
+			name: "removing the counter rotates",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       true,
+				ServerHasCredentials: true,
+				StateHasBlock:        true,
+				PriorVersion:         types.Int64Value(1),
+				ConfigVersion:        types.Int64Null(),
+			},
+			want: replace,
+		},
+		{
+			// The documented cost of the write-only design: editing a secret
+			// without bumping the counter sends nothing and the apply succeeds.
+			name: "an edited secret with an unchanged counter is a silent no-op",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       true,
+				ServerHasCredentials: true,
+				StateHasBlock:        true,
+				PriorVersion:         types.Int64Value(3),
+				ConfigVersion:        types.Int64Value(3),
+			},
+			want: preserve,
+		},
+		{
+			name: "credentials held with no counter on either side preserve",
+			input: endpoint.CredentialStatus{
+				ConfigHasBlock:       true,
+				ServerHasCredentials: true,
+				StateHasBlock:        true,
+				PriorVersion:         types.Int64Null(),
+				ConfigVersion:        types.Int64Null(),
+			},
+			want: preserve,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			got := endpoint.CredentialAction(tt.input)
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+// Only REPLACE may carry credentials; an unrelated edit sends PRESERVE, and a
+// payload alongside it is rejected by the server.
+func TestCarriesCredentialPayload(t *testing.T) {
+	t.Parallel()
+
+	assert.True(t, endpoint.CarriesCredentialPayload(clusterv1beta1.UpdateEndpointRequest_CREDENTIAL_ACTION_REPLACE))
+	assert.False(t, endpoint.CarriesCredentialPayload(clusterv1beta1.UpdateEndpointRequest_CREDENTIAL_ACTION_PRESERVE))
+	assert.False(t, endpoint.CarriesCredentialPayload(clusterv1beta1.UpdateEndpointRequest_CREDENTIAL_ACTION_CLEAR))
+}
+
+// TestValidateCredentialsVersion pins the validator's one-directional rule.
+// A counter without credentials is the dangerous shape: credentialAction reads
+// the absent block as CLEAR, so the apply strips the endpoint's auth instead of
+// rotating it. The reverse — credentials with no counter — is PRESERVE and
+// legitimate, so it must not error.
+func TestValidateCredentialsVersion(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name               string
+		version            types.Int64
+		credentialsPresent bool
+		wantError          bool
+	}{
+		{
+			name:               "a counter without credentials is rejected",
+			version:            types.Int64Value(2),
+			credentialsPresent: false,
+			wantError:          true,
+		},
+		{
+			name:               "a counter with credentials is fine",
+			version:            types.Int64Value(2),
+			credentialsPresent: true,
+			wantError:          false,
+		},
+		{
+			name:               "credentials without a counter is the PRESERVE shape",
+			version:            types.Int64Null(),
+			credentialsPresent: true,
+			wantError:          false,
+		},
+		{
+			name:               "neither is fine",
+			version:            types.Int64Null(),
+			credentialsPresent: false,
+			wantError:          false,
+		},
+		{
+			// Hoisted above the fully-known gate, so the validator now sees
+			// unknown counters that it never used to. It must defer, not error.
+			name:               "an unknown counter defers to apply",
+			version:            types.Int64Unknown(),
+			credentialsPresent: false,
+			wantError:          false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			var diagnostics diag.Diagnostics
+			endpoint.ValidateCredentialsVersion(tt.version, tt.credentialsPresent, &diagnostics)
+
+			assert.Equal(t, tt.wantError, diagnostics.HasError())
+			if tt.wantError {
+				assert.Contains(t, diagnostics.Errors()[0].Summary(), "credentials_version")
+			}
+		})
+	}
+}
