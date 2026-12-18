@@ -73,6 +73,7 @@ const (
 	opHeadBucket          = "HeadBucket"
 	opDeleteBucket        = "DeleteBucket"
 	opGetBucketLocation   = "GetBucketLocation"
+	opPutBucketTagging    = "PutBucketTagging"
 	opGetBucketTagging    = "GetBucketTagging"
 	opPutBucketPolicy     = "PutBucketPolicy"
 	opGetBucketPolicy     = "GetBucketPolicy"
@@ -88,6 +89,7 @@ var implementedS3Operations = map[string]bool{
 	opHeadBucket:          true,
 	opDeleteBucket:        true,
 	opGetBucketLocation:   true,
+	opPutBucketTagging:    true,
 	opGetBucketTagging:    true,
 	opPutBucketPolicy:     true,
 	opGetBucketPolicy:     true,
@@ -127,8 +129,22 @@ type fakeObjectStorage struct {
 
 // fakeS3Bucket is the stored state of one bucket.
 type fakeS3Bucket struct {
+	// zone is the location the create request asked for.
+	zone       string
+	tags       map[string]string
 	policy     string
 	versioning string
+}
+
+// s3Tagging is the XML body of PutBucketTagging and GetBucketTagging.
+type s3Tagging struct {
+	XMLName xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ Tagging"`
+	Tags    []s3Tag  `xml:"TagSet>Tag"`
+}
+
+type s3Tag struct {
+	Key   string `xml:"Key"`
+	Value string `xml:"Value"`
 }
 
 // fakeS3Request is one S3 request as the fake received it.
@@ -226,6 +242,22 @@ func (f *fakeObjectStorage) requests() []fakeS3Request {
 	return out
 }
 
+// bucket returns a copy of the stored state of the named bucket, and whether
+// the bucket exists.
+func (f *fakeObjectStorage) bucket(name string) (fakeS3Bucket, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stored, exists := f.buckets[name]
+	if !exists {
+		return fakeS3Bucket{}, false
+	}
+	bucket := *stored
+	bucket.tags = maps.Clone(stored.tags)
+
+	return bucket, true
+}
+
 // count returns how many requests for operation the fake received.
 func (f *fakeObjectStorage) count(operation string) int {
 	n := 0
@@ -302,7 +334,23 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 			writeS3Error(w, r, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it")
 			return
 		}
-		f.buckets[request.Bucket] = &fakeS3Bucket{}
+		// Store the zone the request asked for, so location reads return
+		// what the provider sent. A create without a location uses the
+		// fake's zone.
+		var configuration struct {
+			LocationConstraint string `xml:"LocationConstraint"`
+		}
+		if request.Body != "" {
+			if err := xml.Unmarshal([]byte(request.Body), &configuration); err != nil {
+				writeMalformedXML(w, r)
+				return
+			}
+		}
+		zone := configuration.LocationConstraint
+		if zone == "" {
+			zone = f.zone
+		}
+		f.buckets[request.Bucket] = &fakeS3Bucket{zone: zone}
 		w.Header().Set("Location", "/"+request.Bucket)
 		w.WriteHeader(http.StatusOK)
 		return
@@ -316,7 +364,7 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 
 	switch request.Operation {
 	case opHeadBucket:
-		w.Header().Set("x-amz-bucket-region", f.zone)
+		w.Header().Set("x-amz-bucket-region", stored.zone)
 		w.WriteHeader(http.StatusOK)
 
 	case opDeleteBucket:
@@ -324,10 +372,37 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 		w.WriteHeader(http.StatusNoContent)
 
 	case opGetBucketLocation:
-		writeXML(w, fmt.Sprintf(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">%s</LocationConstraint>`, f.zone))
+		writeXML(w, fmt.Sprintf(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">%s</LocationConstraint>`, stored.zone))
+
+	case opPutBucketTagging:
+		// PutBucketTagging replaces the whole tag set.
+		var tagging s3Tagging
+		if err := xml.Unmarshal([]byte(request.Body), &tagging); err != nil {
+			writeMalformedXML(w, r)
+			return
+		}
+		tags := make(map[string]string, len(tagging.Tags))
+		for _, tag := range tagging.Tags {
+			tags[tag.Key] = tag.Value
+		}
+		stored.tags = tags
+		w.WriteHeader(http.StatusNoContent)
 
 	case opGetBucketTagging:
-		writeS3Error(w, r, http.StatusNotFound, "NoSuchTagSet", "The TagSet does not exist")
+		if len(stored.tags) == 0 {
+			writeS3Error(w, r, http.StatusNotFound, "NoSuchTagSet", "The TagSet does not exist")
+			return
+		}
+		tagging := s3Tagging{}
+		for _, key := range slices.Sorted(maps.Keys(stored.tags)) {
+			tagging.Tags = append(tagging.Tags, s3Tag{Key: key, Value: stored.tags[key]})
+		}
+		body, err := xml.Marshal(tagging)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("encode bucket tagging: %v", err), http.StatusInternalServerError)
+			return
+		}
+		writeXML(w, string(body))
 
 	case opPutBucketPolicy:
 		stored.policy = request.Body
@@ -353,7 +428,7 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 		}
 		if err := xml.Unmarshal([]byte(request.Body), &configuration); err != nil ||
 			(configuration.Status != "Enabled" && configuration.Status != "Suspended") {
-			writeS3Error(w, r, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
+			writeMalformedXML(w, r)
 			return
 		}
 		stored.versioning = configuration.Status
@@ -369,6 +444,10 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 	default:
 		writeNotImplemented(w, r)
 	}
+}
+
+func writeMalformedXML(w http.ResponseWriter, r *http.Request) {
+	writeS3Error(w, r, http.StatusBadRequest, "MalformedXML", "The XML you provided was not well-formed or did not validate against our published schema")
 }
 
 func writeNotImplemented(w http.ResponseWriter, r *http.Request) {
@@ -564,6 +643,62 @@ func TestFakeObjectStorageRejectsInvalidVersioningStatus(t *testing.T) {
 	status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?versioning", "")
 	if status != http.StatusOK || !strings.Contains(body, "<Status>Suspended</Status>") {
 		t.Errorf("GetBucketVersioning after rejected writes = %d %q, want %d with status Suspended", status, body, http.StatusOK)
+	}
+}
+
+func TestFakeObjectStorageStoresBucketZoneAndTags(t *testing.T) {
+	fake := newFakeObjectStorage(t, "US-EAST-04A")
+
+	const (
+		requestedZone = "US-WEST-01A"
+		location      = `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>` + requestedZone + `</LocationConstraint></CreateBucketConfiguration>`
+		firstTags     = `<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet><Tag><Key>team</Key><Value>a&amp;b</Value></Tag><Tag><Key>env</Key><Value>test</Value></Tag></TagSet></Tagging>`
+		secondTags    = `<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tagging>`
+	)
+
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket", location); got != http.StatusOK {
+		t.Fatalf("CreateBucket status = %d, want %d", got, http.StatusOK)
+	}
+	// The location read returns the requested zone, not the fake's default.
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?location", ""); status != http.StatusOK || !strings.Contains(body, ">"+requestedZone+"<") {
+		t.Errorf("GetBucketLocation = %d %q, want %d with zone %s", status, body, http.StatusOK, requestedZone)
+	}
+
+	// A bucket without tags has no tag set.
+	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?tagging", ""); got != http.StatusNotFound {
+		t.Errorf("GetBucketTagging status before tagging = %d, want %d", got, http.StatusNotFound)
+	}
+
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?tagging", firstTags); got != http.StatusNoContent {
+		t.Fatalf("PutBucketTagging status = %d, want %d", got, http.StatusNoContent)
+	}
+	// Tags come back sorted by key, with XML escaping intact.
+	wantBody := `<TagSet><Tag><Key>env</Key><Value>test</Value></Tag><Tag><Key>team</Key><Value>a&amp;b</Value></Tag></TagSet>`
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, wantBody) {
+		t.Errorf("GetBucketTagging = %d %q, want %d containing %q", status, body, http.StatusOK, wantBody)
+	}
+
+	// A malformed write is rejected and keeps the stored tags.
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?tagging", "<Tagging>"); got != http.StatusBadRequest {
+		t.Errorf("PutBucketTagging with malformed XML: status = %d, want %d", got, http.StatusBadRequest)
+	}
+	if stored, _ := fake.bucket("bucket"); len(stored.tags) != 2 {
+		t.Errorf("stored tags after a rejected write = %v, want the 2 tags written before", stored.tags)
+	}
+	// A second write replaces the whole tag set.
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?tagging", secondTags); got != http.StatusNoContent {
+		t.Fatalf("second PutBucketTagging status = %d, want %d", got, http.StatusNoContent)
+	}
+
+	stored, exists := fake.bucket("bucket")
+	if !exists {
+		t.Fatal("bucket is missing from the fake")
+	}
+	if stored.zone != requestedZone {
+		t.Errorf("stored zone = %q, want %q", stored.zone, requestedZone)
+	}
+	if want := map[string]string{"env": "prod"}; !maps.Equal(stored.tags, want) {
+		t.Errorf("stored tags = %v, want %v", stored.tags, want)
 	}
 }
 
