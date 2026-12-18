@@ -3,6 +3,12 @@ import test from 'node:test';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
+function render(input) {
+  return spawnSync(process.execPath, [fileURLToPath(new URL('./test-output.mjs', import.meta.url))], {
+    input, encoding: 'utf8', env: {},
+  });
+}
+
 test('renders test and build output verbatim while leaving metadata out of logs', () => {
   const events = [
     { Action: 'start', Package: 'fixture' },
@@ -16,10 +22,18 @@ test('renders test and build output verbatim while leaving metadata out of logs'
     { Action: 'fail', Package: 'fixture' },
   ];
 
-  const run = spawnSync(process.execPath, [fileURLToPath(new URL('./test-output.mjs', import.meta.url))], {
-    input: events.map(event => JSON.stringify(event)).join('\n'), encoding: 'utf8', env: {},
-  });
+  const run = render(events.map(event => JSON.stringify(event)).join('\n'));
 
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.stdout, events.map(event => event.Output ?? '').join(''));
+});
+
+test('reports malformed lines on stderr and keeps rendering valid events', () => {
+  const output = text => JSON.stringify({ Action: 'output', Output: text + '\n' });
+  const input = [output('before'), 'not JSON', output('between'), '{"broken":', 'null', '42', '[]', output('after')].join('\n');
+  const run = render(input);
+
+  assert.equal(run.status, 1);
+  assert.equal(run.stdout, 'before\nbetween\nafter\n');
+  assert.equal(run.stderr, 'not JSON\n{"broken":\nnull\n42\n[]\n');
 });

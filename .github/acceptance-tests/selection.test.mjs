@@ -37,7 +37,7 @@ touch "$COMPLETION_FILE"
   const run = (asyncRun ? spawn : spawnSync)('make', [target, `SUITES=${suites}`, 'TEST_ACC_TIMEOUT=7m',
     'TEST_ACC_PARALLEL=3', `NONBLOCKING_RESULTS_DIR=${results}`], {
     cwd: root, encoding: 'utf8',
-    env: { PATH: `${dir}:${process.env.PATH}`, COMMAND_LOG: log, TF_ACC: '', RELEASE_FILE: join(dir, 'release'),
+    env: { HOME: dir, PATH: `${dir}:${process.env.PATH}`, COMMAND_LOG: log, TF_ACC: '', RELEASE_FILE: join(dir, 'release'),
       EVENTS_FILE: eventsFile, COMPLETION_FILE: completion },
   });
   return { dir, log, results, completion, run };
@@ -111,7 +111,7 @@ test('non-blocking logs stream before the test command finishes', async () => {
   } finally { rmSync(fixture.dir, { recursive: true, force: true }); }
 });
 
-test('renderer failure lets the test command finish and preserves the complete JSON archive', () => {
+test('malformed input lets the test command finish and preserves the complete JSON archive', () => {
   const input = goJSON.repeat(20000);
   const fixture = make('testacc-nonblocking', { suites: 'networking', malformed: true, input });
   try {
