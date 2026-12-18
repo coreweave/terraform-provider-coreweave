@@ -4,7 +4,7 @@
 [tools]
 go = "1.27.5"
 golangci-lint = "2.16.0"
-terraform = "1.16.5"
+terraform = "1.17.3"
 
 # go backend is experimental
 [settings]
