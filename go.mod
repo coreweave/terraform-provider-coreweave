@@ -3,28 +3,28 @@ module github.com/coreweave/terraform-provider-coreweave
 go 1.27.5
 
 require (
-	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20260825204119-511051f7f437.2
+	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	buf.build/gen/go/coreweave/cks/connectrpc/go/v2 v2.0.2-20261014193236-69d4f39faca7.1
 	buf.build/gen/go/coreweave/cks/protocolbuffers/go v1.36.12-20261014193236-69d4f39faca7.2
 	buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.0.2-20261019135501-78f7b7d0869d.1
 	buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261019135501-78f7b7d0869d.2
 	buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.0.2-20261118230740-0a7e8bf540a1.1
 	buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20261118230740-0a7e8bf540a1.2
-	buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.1.0-20261204183954-082901bb68f2.1
-	buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261204183954-082901bb68f2.2
+	buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261216221248-4a0958da489c.1
+	buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261216221248-4a0958da489c.2
 	buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.0.2-20261016211223-a1f4fb425137.1
 	buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261016211223-a1f4fb425137.2
 	buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.0.2-20261021202238-84a5f410acc9.1
 	buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261021202238-84a5f410acc9.2
 	buf.build/gen/go/coreweave/sandbox/connectrpc/go/v2 v2.0.1-20261015202918-7074ae5be483.1
 	buf.build/gen/go/coreweave/sandbox/protocolbuffers/go v1.36.12-20261015202918-7074ae5be483.2
-	buf.build/gen/go/coreweave/telemetry-relay/connectrpc/go/v2 v2.0.1-20261020165954-9af87285dbd8.1
-	buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go v1.36.12-20261020165954-9af87285dbd8.2
+	buf.build/gen/go/coreweave/telemetry-relay/connectrpc/go/v2 v2.2.0-20261202193701-ceed6995b4f7.1
+	buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go v1.36.12-20261202193701-ceed6995b4f7.2
 	buf.build/gen/go/coreweave/workload-federation/connectrpc/go/v2 v2.0.0-20261013191007-c36df30df3ed.1
 	buf.build/gen/go/coreweave/workload-federation/protocolbuffers/go v1.36.12-20261013191007-c36df30df3ed.2
 	buf.build/go/protovalidate v1.4.1
 	cloud.google.com/go/longrunning v1.5.0
-	connectrpc.com/connect/v2 v2.1.0
+	connectrpc.com/connect/v2 v2.2.0
 	github.com/aws/aws-sdk-go-v2 v1.49.1
 	github.com/aws/aws-sdk-go-v2/credentials v1.21.11
 	github.com/aws/aws-sdk-go-v2/service/s3 v1.118.1
@@ -68,6 +68,7 @@ require (
 	github.com/aws/aws-sdk-go-v2/service/internal/presigned-url v1.14.16 // indirect
 	github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.20.16 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
+	github.com/coder/websocket v1.8.15 // indirect
 	github.com/fatih/color v1.18.0 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
