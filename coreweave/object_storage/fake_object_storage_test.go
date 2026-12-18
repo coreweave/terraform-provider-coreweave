@@ -75,6 +75,7 @@ const (
 	opGetBucketLocation   = "GetBucketLocation"
 	opPutBucketTagging    = "PutBucketTagging"
 	opGetBucketTagging    = "GetBucketTagging"
+	opDeleteBucketTagging = "DeleteBucketTagging"
 	opPutBucketPolicy     = "PutBucketPolicy"
 	opGetBucketPolicy     = "GetBucketPolicy"
 	opDeleteBucketPolicy  = "DeleteBucketPolicy"
@@ -91,6 +92,7 @@ var implementedS3Operations = map[string]bool{
 	opGetBucketLocation:   true,
 	opPutBucketTagging:    true,
 	opGetBucketTagging:    true,
+	opDeleteBucketTagging: true,
 	opPutBucketPolicy:     true,
 	opGetBucketPolicy:     true,
 	opDeleteBucketPolicy:  true,
@@ -139,7 +141,11 @@ type fakeS3Bucket struct {
 // s3Tagging is the XML body of PutBucketTagging and GetBucketTagging.
 type s3Tagging struct {
 	XMLName xml.Name `xml:"http://s3.amazonaws.com/doc/2006-03-01/ Tagging"`
-	Tags    []s3Tag  `xml:"TagSet>Tag"`
+	TagSet  s3TagSet `xml:"TagSet"`
+}
+
+type s3TagSet struct {
+	Tags []s3Tag `xml:"Tag"`
 }
 
 type s3Tag struct {
@@ -256,6 +262,21 @@ func (f *fakeObjectStorage) bucket(name string) (fakeS3Bucket, bool) {
 	bucket.tags = maps.Clone(stored.tags)
 
 	return bucket, true
+}
+
+// setBucketTags replaces the named bucket's tags without an S3 request, as a
+// change made outside Terraform would.
+func (f *fakeObjectStorage) setBucketTags(t *testing.T, name string, tags map[string]string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stored, exists := f.buckets[name]
+	if !exists {
+		t.Fatalf("bucket %q is missing from the fake", name)
+	}
+	stored.tags = maps.Clone(tags)
 }
 
 // count returns how many requests for operation the fake received.
@@ -381,21 +402,21 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 			writeMalformedXML(w, r)
 			return
 		}
-		tags := make(map[string]string, len(tagging.Tags))
-		for _, tag := range tagging.Tags {
+		tags := make(map[string]string, len(tagging.TagSet.Tags))
+		for _, tag := range tagging.TagSet.Tags {
 			tags[tag.Key] = tag.Value
 		}
 		stored.tags = tags
 		w.WriteHeader(http.StatusNoContent)
 
 	case opGetBucketTagging:
-		if len(stored.tags) == 0 {
-			writeS3Error(w, r, http.StatusNotFound, "NoSuchTagSet", "The TagSet does not exist")
-			return
-		}
+		// A bucket without tags answers 200 with an empty tag set, not
+		// NoSuchTagSet as AWS S3 does. This matches the CoreWeave S3 server
+		// (GetBucketTagging in coreweave/storage), which has no error for a
+		// missing tag set and returns tags sorted by key.
 		tagging := s3Tagging{}
 		for _, key := range slices.Sorted(maps.Keys(stored.tags)) {
-			tagging.Tags = append(tagging.Tags, s3Tag{Key: key, Value: stored.tags[key]})
+			tagging.TagSet.Tags = append(tagging.TagSet.Tags, s3Tag{Key: key, Value: stored.tags[key]})
 		}
 		body, err := xml.Marshal(tagging)
 		if err != nil {
@@ -403,6 +424,10 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 			return
 		}
 		writeXML(w, string(body))
+
+	case opDeleteBucketTagging:
+		stored.tags = nil
+		w.WriteHeader(http.StatusNoContent)
 
 	case opPutBucketPolicy:
 		stored.policy = request.Body
@@ -664,9 +689,10 @@ func TestFakeObjectStorageStoresBucketZoneAndTags(t *testing.T) {
 		t.Errorf("GetBucketLocation = %d %q, want %d with zone %s", status, body, http.StatusOK, requestedZone)
 	}
 
-	// A bucket without tags has no tag set.
-	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?tagging", ""); got != http.StatusNotFound {
-		t.Errorf("GetBucketTagging status before tagging = %d, want %d", got, http.StatusNotFound)
+	// A bucket without tags answers with an empty tag set.
+	const emptyTagSet = `<TagSet></TagSet>`
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, emptyTagSet) {
+		t.Errorf("GetBucketTagging before tagging = %d %q, want %d containing %q", status, body, http.StatusOK, emptyTagSet)
 	}
 
 	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?tagging", firstTags); got != http.StatusNoContent {
@@ -699,6 +725,20 @@ func TestFakeObjectStorageStoresBucketZoneAndTags(t *testing.T) {
 	}
 	if want := map[string]string{"env": "prod"}; !maps.Equal(stored.tags, want) {
 		t.Errorf("stored tags = %v, want %v", stored.tags, want)
+	}
+
+	// Deleting the tags leaves an empty tag set.
+	if got := fakeS3Status(t, fake, http.MethodDelete, "/bucket?tagging", ""); got != http.StatusNoContent {
+		t.Fatalf("DeleteBucketTagging status = %d, want %d", got, http.StatusNoContent)
+	}
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, emptyTagSet) {
+		t.Errorf("GetBucketTagging after deleting tags = %d %q, want %d containing %q", status, body, http.StatusOK, emptyTagSet)
+	}
+
+	// A change made outside S3 requests replaces the stored tags.
+	fake.setBucketTags(t, "bucket", map[string]string{"drift": "yes"})
+	if stored, _ := fake.bucket("bucket"); !maps.Equal(stored.tags, map[string]string{"drift": "yes"}) {
+		t.Errorf("stored tags after setBucketTags = %v, want drift=yes", stored.tags)
 	}
 }
 
