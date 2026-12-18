@@ -2,6 +2,49 @@
 
 Use this guide to run quality assurance (QA) acceptance tests, clean up test resources, and maintain required and non-blocking acceptance coverage. The [release acceptance guide](.github/acceptance-tests/README.md) explains release selection and publication.
 
+## Manual release runs
+
+During a hosted QA outage, check the release verifier on the candidate and coordinate with the release owner. Local results cannot satisfy a required GitHub check. When local verification is in effect, keep the release PR open and record the exact SHA, tree, sweep, required and non-blocking results before merging. A refreshed head needs a fresh run.
+
+Use Node 24.24.0 or newer, GNU Make, authenticated GitHub CLI, the approved QA network and a dedicated, clean worktree of the reviewed release head. Keep the helper in a separate checkout if the candidate predates it. Activate the candidate's pinned Go and Terraform on PATH. Use an approved credential source to export `COREWEAVE_API_ENDPOINT`, `TEST_ACC_QA_ENDPOINT`, `COREWEAVE_API_TOKEN`, `TEST_ACC_SWEEP_ORGANIZATION_ID` and `TEST_ACC_SWEEP_PRINCIPAL_ID`. Obtain the expected QA endpoint (HTTPS origin without a trailing slash) and IDs independently from the QA owner. Keep credentials and run evidence outside the checkout.
+
+```sh
+# Start in the checkout containing the helper. Set PR to the release PR number.
+helper="$PWD/.github/acceptance-tests/manual.mjs"
+git fetch origin "pull/$PR/head"
+git worktree add --detach "../release-$PR" FETCH_HEAD
+cd "../release-$PR"
+git rev-parse HEAD 'HEAD^{tree}'
+suite=caller_identity
+node "$helper" "$PR" "$suite"
+node "$helper" "$PR" "$suite" preview
+```
+
+The default command checks the clean revision, current release PR, inclusion of current main, tools and QA identity. It verifies the QA API origin and pins staging S3, rejects conflicting endpoints and excludes HotLoad. Preview runs the suite's dry-run sweeper. Check the printed private log directory. No local command acquires the hosted suite lock.
+
+Resolve storage zone and class support before scheduling any suite. If fixtures must change, update creation, cleanup, workflow and helper settings together before selecting a fresh head. Once PR validation passes on the refreshed head, the release owner should coordinate a pause on merges to main, including automated updates, through the release merge. Restart all suites if the head changes. Reserve exclusive use of the QA org with the team. Verify available quota, permissions, live capacity and cleanup ownership. A successful identity check establishes none of these. Use the eight suites listed below, one at a time. Start with caller identity. Run networking, CKS and Relay separately. Allow for the following fixtures.
+
+- CKS needs two simultaneous clusters and VPCs for shared storage, lab IPAM, IPv4/IPv6 and the pinned Kubernetes version. The helper allows 210 minutes per required package with one worker, based on the hosted worker budgets plus 30 minutes of margin.
+- IAM needs organization-scoped service account and policy management. Registry needs namespace and storage headroom, OCI push access and the reserved CI prefix.
+- Storage requires bucket slots, verified support for both US-EAST-04A and US-EAST-02A, temporary S3 credentials and org policy permissions. The second sweep selects only buckets. Policy cleanup has no age guard.
+- Verify inference claim and deployment parameters, managed capacity for two instances, gateway and deployment headroom, model access and compatible runtimes. Review inference cleanup across all zones. Its sweepers match by prefix and age across the org.
+- Verify the Relay lab stream prerequisites in the release guide before the non-blocking run. Allow 115 minutes. Keep the required sweep and normal tests separate from live Relay outcomes.
+
+Only run `sweep` after reviewing the preview and confirming every matching resource is disposable. It **deletes** matching resources. The helper sets a four-hour minimum age where supported. If a run might still own a match, stop and coordinate. See [Naming and cleanup](#naming-and-cleanup).
+
+```sh
+node "$helper" "$PR" "$suite" sweep
+```
+
+After a successful sweep, run each phase separately. Both can create and delete real resources.
+
+```sh
+node "$helper" "$PR" "$suite" required
+node "$helper" "$PR" "$suite" nonblocking
+```
+
+The helper disables Go result caching and prints a new private directory per invocation. Check `manifest.json` for the tested tree, versions, UTC times, arguments and exit status. An incomplete manifest requires investigation. Monitor the numbered logs and retain sanitized results before temporary files expire. Review skips, missing cases and teardown. A suite without a tagged runner has no non-blocking coverage. Record it as N/A. Treat interrupted or incomplete results as unknown. After timeout or interruption, assume destroy did not run and reconcile by ID. Stop on any sweep or required failure, reconcile leftovers against the starting inventory, and retry on the same head. Record non-blocking failures separately. Recheck PR validation, head and prospective merge tree before merging.
+
 ## Running acceptance tests
 
 Install the Go and Terraform versions from [.config/mise.toml](.config/mise.toml). Configure `COREWEAVE_API_ENDPOINT` and `COREWEAVE_API_TOKEN` for the designated QA organization through your approved credential setup. Continuous integration (CI) obtains these from the `QA` environment. Object storage uses the same API endpoint and token. For local object-storage tests, also set `COREWEAVE_S3_ENDPOINT=https://cwobject-staging.com` to send S3 requests to QA, as CI does. Don't rely on the unit-test endpoint defaults for a live run.
