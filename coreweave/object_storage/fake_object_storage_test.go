@@ -279,6 +279,34 @@ func (f *fakeObjectStorage) setBucketTags(t *testing.T, name string, tags map[st
 	stored.tags = maps.Clone(tags)
 }
 
+// addBucket stores a bucket without an S3 request, as one created outside
+// Terraform would exist.
+func (f *fakeObjectStorage) addBucket(t *testing.T, name, zone string, tags map[string]string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if _, exists := f.buckets[name]; exists {
+		t.Fatalf("bucket %q already exists in the fake", name)
+	}
+	f.buckets[name] = &fakeS3Bucket{zone: zone, tags: maps.Clone(tags)}
+}
+
+// deleteBucket removes the named bucket without an S3 request, as a deletion
+// outside Terraform would.
+func (f *fakeObjectStorage) deleteBucket(t *testing.T, name string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	if _, exists := f.buckets[name]; !exists {
+		t.Fatalf("bucket %q is missing from the fake", name)
+	}
+	delete(f.buckets, name)
+}
+
 // count returns how many requests for operation the fake received.
 func (f *fakeObjectStorage) count(operation string) int {
 	n := 0
@@ -739,6 +767,28 @@ func TestFakeObjectStorageStoresBucketZoneAndTags(t *testing.T) {
 	fake.setBucketTags(t, "bucket", map[string]string{"drift": "yes"})
 	if stored, _ := fake.bucket("bucket"); !maps.Equal(stored.tags, map[string]string{"drift": "yes"}) {
 		t.Errorf("stored tags after setBucketTags = %v, want drift=yes", stored.tags)
+	}
+}
+
+func TestFakeObjectStorageChangesBucketsOutsideS3(t *testing.T) {
+	fake := newFakeObjectStorage(t, "US-EAST-04A")
+
+	// A bucket added outside S3 requests serves its own zone and tags.
+	fake.addBucket(t, "bucket", "US-WEST-01A", map[string]string{"creator": "someone-else"})
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?location", ""); status != http.StatusOK || !strings.Contains(body, ">US-WEST-01A<") {
+		t.Errorf("GetBucketLocation = %d %q, want %d with zone US-WEST-01A", status, body, http.StatusOK)
+	}
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, "<Key>creator</Key><Value>someone-else</Value>") {
+		t.Errorf("GetBucketTagging = %d %q, want %d with the creator tag", status, body, http.StatusOK)
+	}
+
+	// A bucket deleted outside S3 requests no longer exists.
+	fake.deleteBucket(t, "bucket")
+	if got := fakeS3Status(t, fake, http.MethodHead, "/bucket", ""); got != http.StatusNotFound {
+		t.Errorf("HeadBucket after deleteBucket = %d, want %d", got, http.StatusNotFound)
+	}
+	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?location", ""); got != http.StatusNotFound {
+		t.Errorf("GetBucketLocation after deleteBucket = %d, want %d", got, http.StatusNotFound)
 	}
 }
 

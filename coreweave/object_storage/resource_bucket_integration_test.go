@@ -17,10 +17,13 @@ const (
 	bucketLifecycleTestBucket = "tf-acc-objs-bucket-lifecycle"
 	// bucketLifecycleTestZone differs from the fake's default zone, so the
 	// zone in state can only come from the provider's create request.
-	bucketLifecycleTestZone  = "US-WEST-01A"
-	bucketLifecycleFakeZone  = "US-EAST-04A"
-	bucketLifecycleResource  = "coreweave_object_storage_bucket.test"
-	bucketLifecycleTagsCount = "tags.%"
+	bucketLifecycleTestZone = "US-WEST-01A"
+	bucketLifecycleFakeZone = "US-EAST-04A"
+	// bucketLifecycleUnmanagedBucket exists in the fake but not in the
+	// Terraform configuration.
+	bucketLifecycleUnmanagedBucket = "tf-acc-objs-bucket-unmanaged"
+	bucketLifecycleResource        = "coreweave_object_storage_bucket.test"
+	bucketLifecycleTagsCount       = "tags.%"
 )
 
 // bucketLifecycleConfig returns the test bucket's configuration. Nil tags
@@ -72,6 +75,11 @@ func checkBucketLifecycleState(tags map[string]string) resource.TestCheckFunc {
 // repeat them.
 func TestObjectStorageBucketLifecycle(t *testing.T) {
 	fake := newFakeObjectStorage(t, bucketLifecycleFakeZone)
+
+	// A bucket Terraform doesn't manage shares the account for the whole
+	// test. No step may touch it.
+	unmanagedTags := map[string]string{"owner": "someone-else"}
+	fake.addBucket(t, bucketLifecycleUnmanagedBucket, bucketLifecycleTestZone, unmanagedTags)
 
 	var (
 		initialTags = map[string]string{"team": "cloud-api", "env": "test"}
@@ -184,6 +192,41 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 				),
 			},
 			{
+				// Import by bucket name. Import knows only the name, so the
+				// zone and tags in the imported state come from the fake.
+				// Terraform refreshes right after importing, so this state
+				// is the result of ImportState followed by Read.
+				// ImportStateVerify also compares it with the state the
+				// earlier steps left.
+				PreConfig:                            startStep,
+				ResourceName:                         bucketLifecycleResource,
+				ImportState:                          true,
+				ImportStateId:                        bucketLifecycleTestBucket,
+				ImportStateVerify:                    true,
+				ImportStateVerifyIdentifierAttribute: "name",
+				ImportStateCheck: func(states []*terraform.InstanceState) error {
+					if len(states) != 1 {
+						return fmt.Errorf("imported resources = %d, want 1", len(states))
+					}
+					want := map[string]string{
+						"name":                   bucketLifecycleTestBucket,
+						"zone":                   bucketLifecycleTestZone,
+						bucketLifecycleTagsCount: fmt.Sprint(len(changedTags)),
+					}
+					for key, value := range changedTags {
+						want["tags."+key] = value
+					}
+					// The tag count rules out tags beyond the wanted ones.
+					for key, value := range want {
+						if got := states[0].Attributes[key]; got != value {
+							return fmt.Errorf("imported %s = %q, want %q", key, got, value)
+						}
+					}
+					// Import only reads.
+					return checkStepRequests(0, 0, changedTags)(nil)
+				},
+			},
+			{
 				// Clear the tags with an empty map. The provider deletes the
 				// tag set and keeps an empty map in state.
 				PreConfig:        startStep,
@@ -210,19 +253,86 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 			},
 			{
 				// Leave the tags attribute out. State drops the attribute.
+				// The bucket already has no tags, so whether the provider
+				// sends another DeleteBucketTagging doesn't matter here.
 				PreConfig:        startStep,
 				Config:           bucketLifecycleConfig(nil),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkBucketLifecycleState(nil),
-					checkStepRequests(0, 1, nil),
+					func(_ *terraform.State) error {
+						if got := len(requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opPutBucketTagging)); got != 0 {
+							return fmt.Errorf("PutBucketTagging requests in this step = %d, want 0", got)
+						}
+						if stored, _ := fake.bucket(bucketLifecycleTestBucket); len(stored.tags) != 0 {
+							return fmt.Errorf("stored tags = %v, want none", stored.tags)
+						}
+						return nil
+					},
+				),
+			},
+			{
+				// A bucket deleted outside Terraform drops from state on
+				// refresh. The refresh doesn't create it again, so the plan
+				// that follows still wants to.
+				PreConfig: func() {
+					startStep()
+					fake.deleteBucket(t, bucketLifecycleTestBucket)
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check: func(state *terraform.State) error {
+					if _, inState := state.RootModule().Resources[bucketLifecycleResource]; inState {
+						return fmt.Errorf("%s is still in state after its bucket was deleted", bucketLifecycleResource)
+					}
+					if _, exists := fake.bucket(bucketLifecycleTestBucket); exists {
+						return fmt.Errorf("refresh created bucket %q again", bucketLifecycleTestBucket)
+					}
+					return nil
+				},
+			},
+			{
+				// The same configuration then plans a create, and applying
+				// it creates the bucket again.
+				PreConfig:        startStep,
+				Config:           bucketLifecycleConfig(nil),
+				ConfigPlanChecks: expectAction(plancheck.ResourceActionCreate),
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkBucketLifecycleState(nil),
+					checkStepRequests(0, 0, nil),
+					func(_ *terraform.State) error {
+						if got := len(requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opCreateBucket)); got != 1 {
+							return fmt.Errorf("CreateBucket requests in this step = %d, want 1", got)
+						}
+						return nil
+					},
 				),
 			},
 		},
 	})
 
-	// Destroy removes the bucket.
+	// Destroy sends one DeleteBucket, and it deletes the managed bucket.
 	if _, exists := fake.bucket(bucketLifecycleTestBucket); exists {
 		t.Errorf("bucket %q still exists in the fake after destroy", bucketLifecycleTestBucket)
+	}
+	if got := fake.count(opDeleteBucket); got != 1 {
+		t.Errorf("DeleteBucket requests = %d, want 1", got)
+	}
+	if got := requestStatuses(fake.requests(), bucketLifecycleTestBucket, opDeleteBucket); len(got) != 1 || got[0] != http.StatusNoContent {
+		t.Errorf("managed bucket DeleteBucket statuses = %v, want [%d]", got, http.StatusNoContent)
+	}
+
+	// Nothing in the test, destroy included, addressed the unmanaged bucket.
+	for _, request := range fake.requests() {
+		if request.Bucket == bucketLifecycleUnmanagedBucket {
+			t.Errorf("%s request addressed the unmanaged bucket %q", request.Operation, bucketLifecycleUnmanagedBucket)
+		}
+	}
+	unmanaged, exists := fake.bucket(bucketLifecycleUnmanagedBucket)
+	if !exists {
+		t.Fatalf("unmanaged bucket %q is missing from the fake after destroy", bucketLifecycleUnmanagedBucket)
+	}
+	if !maps.Equal(unmanaged.tags, unmanagedTags) {
+		t.Errorf("unmanaged bucket tags = %v, want %v", unmanaged.tags, unmanagedTags)
 	}
 }
