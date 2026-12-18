@@ -64,6 +64,7 @@ test('all suites use the shared QA API and object storage uses QA S3', () => {
   const workflow = readWorkflow('acceptance-test.yaml');
   for (const id of ['sweep', 'test', 'nonblocking']) {
     const section = job(workflow, id);
+    assert.ok(section.includes("TEST_ACC_SWEEP_ZONE: ${{ inputs.suite == 'inference' && 'RNO2A' || 'US-LAB-01A' }}"));
     assert.match(section, /^      COREWEAVE_API_ENDPOINT: \$\{\{ vars\.COREWEAVE_API_ENDPOINT \}\}$/m);
     assert.match(section, /^      COREWEAVE_API_TOKEN: \$\{\{ secrets\.COREWEAVE_API_TOKEN \}\}$/m);
   }
