@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { plan, verifyQA, verifyRelease } from './manual.mjs';
 
@@ -16,6 +16,27 @@ test('symlinked entry point reports usage errors', t => {
   const result = spawnSync(process.execPath, [link], { encoding: 'utf8' });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /Usage/);
+});
+
+test('release checks pass GitHub credentials and config paths only to gh', t => {
+  const dir = mkdtempSync(tmpdir() + '/manual-test-');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(dir + '/git', `#!/bin/sh
+    test -z "$GH_TOKEN$GITHUB_TOKEN$GH_CONFIG_DIR$XDG_CONFIG_HOME$COREWEAVE_API_TOKEN" || exit 1
+    if [ "$*" = "rev-parse HEAD" ]; then echo abc; fi
+  `, { mode: 0o700 });
+  for (const key of ['GH_TOKEN', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME', 'GITHUB_TOKEN']) {
+    // Return an invalid PR so the runner stops before any QA request.
+    writeFileSync(dir + '/gh', `#!/bin/sh
+      test "$${key}" = fixture && test -z "$COREWEAVE_API_TOKEN" || exit 1
+      echo '{}'
+    `, { mode: 0o700 });
+    const result = spawnSync(process.execPath, [import.meta.dirname + '/manual.mjs', '42', 'cks'], {
+      encoding: 'utf8', env: { ...qa, PATH: dir, [key]: 'fixture', COREWEAVE_API_TOKEN: 'qa-fixture' },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /Expected the current open release PR head/, key + ': ' + result.stderr);
+  }
 });
 
 test('default is read-only and rejects unsafe inputs', () => {

@@ -78,8 +78,9 @@ async function main() {
   const [major, minor] = process.versions.node.split('.').map(Number);
   check(major > 24 || (major === 24 && minor >= 24), 'Use Node 24.24.0 or newer.');
   const base = environment(['HOME', 'PATH', 'TMPDIR', 'USER', 'LANG', 'SSL_CERT_FILE', 'SSL_CERT_DIR']);
+  const ghEnv = { ...base, ...environment(['GH_TOKEN', 'GITHUB_TOKEN', 'GH_CONFIG_DIR', 'XDG_CONFIG_HOME']) };
   const read = (bin, ...args) => execFileSync(bin, args, { encoding: 'utf8',
-    env: bin === 'gh' ? { ...base, ...environment(['GH_TOKEN', 'GH_CONFIG_DIR']) } : base }).trim();
+    env: bin === 'gh' ? ghEnv : base }).trim();
   const sha = read('git', 'rev-parse', 'HEAD');
   function current() {
     check(!read('git', 'rev-parse', '--show-prefix') && read('git', 'rev-parse', 'HEAD') === sha &&
