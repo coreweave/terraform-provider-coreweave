@@ -8,6 +8,7 @@ import (
 
 	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
+	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	fwresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/types"
@@ -83,7 +84,7 @@ func createBucketTestStep(ctx context.Context, t *testing.T, opts bucketTestStep
 func TestBucketResource(t *testing.T) {
 	randomInt := rand.IntN(1000000)
 	bucketName := fmt.Sprintf("%stest-bucket-%d", AcceptanceTestPrefix, randomInt)
-	zone := "US-EAST-04A"
+	zone := testutil.AcceptanceTestZone
 
 	ctx := context.Background()
 	resource.ParallelTest(t, resource.TestCase{
@@ -150,6 +151,21 @@ func TestBucketResource(t *testing.T) {
 					},
 				},
 			}),
+			// QA has a single storage zone. Check replacement without applying outside the lab.
+			{
+				Config: objectstorage.MustRenderBucketResource(ctx, "test_acc_bucket", &objectstorage.BucketResourceModel{
+					Name: types.StringValue(bucketName),
+					Zone: types.StringValue("US-EAST-02A"),
+					Tags: types.MapValueMust(types.StringType, map[string]attr.Value{}),
+				}),
+				PlanOnly:           true,
+				ExpectNonEmptyPlan: true,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PostApplyPreRefresh: []plancheck.PlanCheck{
+						plancheck.ExpectResourceAction("coreweave_object_storage_bucket.test_acc_bucket", plancheck.ResourceActionDestroyBeforeCreate),
+					},
+				},
+			},
 			createBucketTestStep(ctx, t, bucketTestStep{
 				TestName:     "omit tags",
 				ResourceName: "test_acc_bucket",
@@ -165,25 +181,12 @@ func TestBucketResource(t *testing.T) {
 				},
 			}),
 			createBucketTestStep(ctx, t, bucketTestStep{
-				TestName:     "requires replace zone with explicit empty tags",
-				ResourceName: "test_acc_bucket",
-				Bucket: objectstorage.BucketResourceModel{
-					Name: types.StringValue(bucketName),
-					Zone: types.StringValue("US-EAST-02A"),
-					Tags: types.MapValueMust(types.StringType, map[string]attr.Value{}),
-				},
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{
-						plancheck.ExpectResourceAction(fmt.Sprintf("coreweave_object_storage_bucket.%s", "test_acc_bucket"), plancheck.ResourceActionDestroyBeforeCreate),
-					},
-				},
-			}),
-			createBucketTestStep(ctx, t, bucketTestStep{
 				TestName:     "requires replace name",
 				ResourceName: "test_acc_bucket",
 				Bucket: objectstorage.BucketResourceModel{
 					Name: types.StringValue(fmt.Sprintf("%srequires-replace-%d", AcceptanceTestPrefix, randomInt)),
-					Zone: types.StringValue("US-EAST-02A"),
+					Zone: types.StringValue(zone),
+					Tags: types.MapValueMust(types.StringType, map[string]attr.Value{}),
 				},
 				ConfigPlanChecks: resource.ConfigPlanChecks{
 					PreApply: []plancheck.PlanCheck{
@@ -202,4 +205,36 @@ func TestBucketResource(t *testing.T) {
 			},
 		},
 	})
+}
+
+// Exercise the actual cross-zone replacement against a local S3 endpoint.
+func TestBucketZoneReplacement(t *testing.T) {
+	fake := newFakeObjectStorage(t, testutil.AcceptanceTestZone)
+	step := func(zone string, action plancheck.ResourceActionType) resource.TestStep {
+		return createBucketTestStep(t.Context(), t, bucketTestStep{
+			TestName:     "bucket in " + zone,
+			ResourceName: "test",
+			Bucket: objectstorage.BucketResourceModel{
+				Name: types.StringValue("tf-acc-objs-zone-replacement"),
+				Zone: types.StringValue(zone),
+				Tags: types.MapValueMust(types.StringType, map[string]attr.Value{}),
+			},
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction("coreweave_object_storage_bucket.test", action),
+				},
+			},
+		})
+	}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: localTestProviderFactories(t),
+		Steps: []resource.TestStep{
+			step(testutil.AcceptanceTestZone, plancheck.ResourceActionCreate),
+			step("US-EAST-02A", plancheck.ResourceActionDestroyBeforeCreate),
+		},
+	})
+	if fake.count(opCreateBucket) != 2 || fake.count(opDeleteBucket) != 2 {
+		t.Fatalf("expected replacement and cleanup, got %s", fake.summary())
+	}
 }

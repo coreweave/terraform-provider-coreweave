@@ -26,7 +26,7 @@ Resolve storage zone and class support before scheduling any suite. If fixtures 
 
 - CKS needs two simultaneous clusters and VPCs for shared storage, lab IPAM, IPv4/IPv6 and the pinned Kubernetes version. The helper allows 210 minutes per required package with one worker, based on the hosted worker budgets plus 30 minutes of margin.
 - IAM needs organization-scoped service account and policy management. Registry needs namespace and storage headroom, OCI push access and the reserved CI prefix.
-- Storage requires bucket slots, verified support for both US-EAST-04A and US-EAST-02A, temporary S3 credentials and org policy permissions. The second sweep selects only buckets. Policy cleanup has no age guard.
+- Storage creates and sweeps buckets only in `US-LAB-01A`. Verify bucket slots, temporary S3 credentials, `s3:ListAllMyBuckets`, access to `tf-acc-objs-*` buckets and org policy permissions. Confirm that lifecycle rules can target `STANDARD_IA`. The bucket settings test also requires the `BucketArchive` and `BucketCapacityCap` org entitlements. An access policy cannot grant these features. Policy cleanup has no age guard.
 - Verify inference claim and deployment parameters, managed capacity for two instances, gateway and deployment headroom, model access and compatible runtimes. Review inference cleanup across all zones. Its sweepers match by prefix and age across the org.
 - Verify the Relay lab stream prerequisites in the release guide before the non-blocking run. Allow 115 minutes. Keep the required sweep and normal tests separate from live Relay outcomes.
 
@@ -44,6 +44,20 @@ node "$helper" "$PR" "$suite" nonblocking
 ```
 
 The helper disables Go result caching and prints a new private directory per invocation. Check `manifest.json` for the tested tree, versions, UTC times, arguments and exit status. An incomplete manifest requires investigation. Monitor the numbered logs and retain sanitized results before temporary files expire. Review skips, missing cases and teardown. A suite without a tagged runner has no non-blocking coverage. Record it as N/A. Treat interrupted or incomplete results as unknown. After timeout or interruption, assume destroy did not run and reconcile by ID. Stop on any sweep or required failure, reconcile leftovers against the starting inventory, and retry on the same head. Record non-blocking failures separately. Recheck PR validation, head and prospective merge tree before merging.
+
+### Local storage validation
+
+To test a committed change before opening a PR, use the same tool and credential setup in a clean worktree. The local mode checks both the QA org and principal, uses staging S3 and refuses destructive sweeps. It skips release PR checks, so these results cannot serve as release evidence.
+
+```sh
+helper=.github/acceptance-tests/manual.mjs
+node "$helper" local object_storage check
+node "$helper" local object_storage preview
+# Review the private preview log and confirm exclusive use before running live tests.
+node "$helper" local object_storage required
+```
+
+The required tests create and destroy real lab buckets, policies and access keys. The bucket test checks the replacement plan for a different zone without applying it. It applies a name replacement and verifies import in the lab. Confirm the inventory returns to baseline after the run.
 
 ## Running acceptance tests
 
@@ -95,7 +109,7 @@ Use the suite's existing name generator and a random suffix. The general accepta
 
 Telemetry Relay live cases run in the non-blocking release job. The [lab prerequisites](.github/acceptance-tests/README.md#telemetry-relay) also apply to cleanup.
 
-Caller identity creates no resources and registers no sweeper. IAM resources are organization-scoped and do not use a zone. CKS, networking, caller identity, and container registry share `US-LAB-01A` under separate suite locks. Object storage uses `US-EAST-04A`. Inference uses `RNO2A`.
+Caller identity creates no resources and registers no sweeper. IAM resources are organization-scoped and do not use a zone. CKS, networking, caller identity, object storage, and container registry share `US-LAB-01A` under separate suite locks. Inference uses `RNO2A`.
 
 The repository prefix test compares prefixes only among sweepers that delete the same resource type. CKS clusters can use `test-acc-` because the VPC and inference sweepers delete different resource types. CKS and networking VPC sweepers use distinct, non-overlapping prefixes. No same-type overlap exceptions are needed. Registry prefix overrides still need review for isolation.
 

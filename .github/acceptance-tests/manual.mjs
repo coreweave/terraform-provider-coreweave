@@ -12,16 +12,16 @@ function check(condition, message) {
 }
 
 export function plan([pr, suite, mode = 'check', ...extra], env) {
-  check(/^[1-9][0-9]*$/.test(pr) && suites.includes(suite) && !extra.length &&
+  const local = pr === 'local' && suite === 'object_storage' && ['check', 'preview', 'required'].includes(mode);
+  check((local || /^[1-9][0-9]*$/.test(pr)) && suites.includes(suite) && !extra.length &&
     ['check', 'preview', 'sweep', 'required', 'nonblocking'].includes(mode),
-    'Usage: node manual.mjs PR SUITE [check|preview|sweep|required|nonblocking]');
+    'Usage: node manual.mjs PR SUITE [check|preview|sweep|required|nonblocking] or local object_storage [check|preview|required]');
   const api = env.COREWEAVE_API_ENDPOINT;
   check(/^https:\/\/(?:[a-z0-9-]+\.)+coreweave\.com$/.test(api) &&
     api !== 'https://api.coreweave.com' && api === env.TEST_ACC_QA_ENDPOINT,
     'Set COREWEAVE_API_ENDPOINT to the independently configured TEST_ACC_QA_ENDPOINT.');
-  const storage = suite === 'object_storage';
   const inference = suite === 'inference';
-  const zone = storage ? 'US-EAST-04A' : inference ? 'RNO2A' : lab;
+  const zone = inference ? 'RNO2A' : lab;
   const settings = {
     COREWEAVE_API_ENDPOINT: api, COREWEAVE_S3_ENDPOINT: s3,
     TEST_ACC_SWEEP_ZONE: zone, TEST_ACC_SWEEP_MIN_AGE: '4h',
@@ -42,10 +42,7 @@ export function plan([pr, suite, mode = 'check', ...extra], env) {
   check(!env.INFR_HOTLOAD_ACCEPTANCE, 'Unset INFR_HOTLOAD_ACCEPTANCE for release tests.');
   const commands = [];
   if (mode === 'preview' || mode === 'sweep') {
-    const args = ['testacc-sweep', 'SUITES=' + suite, 'SWEEP_DRY_RUN=' + (mode === 'preview')];
-    commands.push(args);
-    if (storage) commands.push([...args, 'TEST_ACC_SWEEP_ZONE=US-EAST-02A',
-      'TEST_ACC_SWEEP_RUN=coreweave_object_storage_bucket']);
+    commands.push(['testacc-sweep', 'SUITES=' + suite, 'SWEEP_DRY_RUN=' + (mode === 'preview')]);
   } else if (mode !== 'check') {
     commands.push([mode === 'required' ? 'testacc' : 'testacc-nonblocking', 'SUITES=' + suite]);
   }
@@ -86,7 +83,8 @@ async function main() {
   const sha = read('git', 'rev-parse', 'HEAD');
   function current() {
     check(!read('git', 'rev-parse', '--show-prefix') && read('git', 'rev-parse', 'HEAD') === sha &&
-      !read('git', 'status', '--porcelain', '--ignored'), 'Use a clean, dedicated release worktree at its root.');
+      !read('git', 'status', '--porcelain', '--ignored'), 'Use a clean, dedicated worktree at its root.');
+    if (pr === 'local') return;
     const pull = JSON.parse(read('gh', 'api', '--hostname', 'github.com', 'repos/' + repo + '/pulls/' + pr));
     const tip = read('gh', 'api', '--hostname', 'github.com', 'repos/' + repo + '/commits/main', '--jq', '.sha');
     verifyRelease(pull, sha, /^[a-f0-9]{40}$/.test(tip) &&
@@ -103,7 +101,7 @@ async function main() {
   check(make.includes('GNU Make'), 'Use GNU Make.');
   const env = { ...base, ...settings, ...environment(['COREWEAVE_API_TOKEN',
     'TEST_ACC_SWEEP_ORGANIZATION_ID', 'TEST_ACC_SWEEP_PRINCIPAL_ID']) };
-  console.log(sha, suite, mode, settings);
+  console.log(pr === 'local' ? 'Local validation only' : 'Release PR ' + pr, sha, suite, mode, settings);
   if (mode === 'check') {
     await verifyQA(env);
     console.log('Identity and revision verified. Check quotas, fixtures and exclusive access before running.');

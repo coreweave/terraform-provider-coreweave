@@ -127,6 +127,7 @@ type fakeObjectStorage struct {
 
 // fakeS3Bucket is the stored state of one bucket.
 type fakeS3Bucket struct {
+	zone       string
 	policy     string
 	versioning string
 }
@@ -146,11 +147,9 @@ type fakeS3Error struct {
 	message string
 }
 
-// newFakeObjectStorage starts a fake for buckets in zone and points the
+// newFakeObjectStorage starts a fake with a default bucket zone and points the
 // provider's API and S3 endpoints at it with a dummy token. Because it sets
 // environment variables, the calling test must not run in parallel.
-//
-//nolint:unparam // Tests of zone handling will pass other zones.
 func newFakeObjectStorage(t *testing.T, zone string) *fakeObjectStorage {
 	t.Helper()
 
@@ -302,7 +301,18 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 			writeS3Error(w, r, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it")
 			return
 		}
-		f.buckets[request.Bucket] = &fakeS3Bucket{}
+		zone := f.zone
+		if request.Body != "" {
+			var configuration struct {
+				LocationConstraint string `xml:"LocationConstraint"`
+			}
+			if err := xml.Unmarshal([]byte(request.Body), &configuration); err != nil || configuration.LocationConstraint == "" {
+				writeS3Error(w, r, http.StatusBadRequest, "MalformedXML", "Expected a bucket location constraint")
+				return
+			}
+			zone = configuration.LocationConstraint
+		}
+		f.buckets[request.Bucket] = &fakeS3Bucket{zone: zone}
 		w.Header().Set("Location", "/"+request.Bucket)
 		w.WriteHeader(http.StatusOK)
 		return
@@ -316,7 +326,7 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 
 	switch request.Operation {
 	case opHeadBucket:
-		w.Header().Set("x-amz-bucket-region", f.zone)
+		w.Header().Set("x-amz-bucket-region", stored.zone)
 		w.WriteHeader(http.StatusOK)
 
 	case opDeleteBucket:
@@ -324,7 +334,7 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 		w.WriteHeader(http.StatusNoContent)
 
 	case opGetBucketLocation:
-		writeXML(w, fmt.Sprintf(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">%s</LocationConstraint>`, f.zone))
+		writeXML(w, fmt.Sprintf(`<LocationConstraint xmlns="http://s3.amazonaws.com/doc/2006-03-01/">%s</LocationConstraint>`, stored.zone))
 
 	case opGetBucketTagging:
 		writeS3Error(w, r, http.StatusNotFound, "NoSuchTagSet", "The TagSet does not exist")

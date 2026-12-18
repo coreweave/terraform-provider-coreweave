@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/aws"
 	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
+	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -97,7 +98,7 @@ func TestBucketPolicyResourceRaw(t *testing.T) {
 	randomInt := rand.IntN(100)
 	bucket := objectstorage.BucketResourceModel{
 		Name: types.StringValue(fmt.Sprintf("%sbucket-policy-%d", AcceptanceTestPrefix, randomInt)),
-		Zone: types.StringValue("US-EAST-04A"),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
 	}
 	resourceName := "test_policy"
 
@@ -147,7 +148,7 @@ func TestBucketPolicyResourceDocument(t *testing.T) {
 	randomInt := rand.IntN(100)
 	bucket := objectstorage.BucketResourceModel{
 		Name: types.StringValue(fmt.Sprintf("%sbucket-policy-doc-%d", AcceptanceTestPrefix, randomInt)),
-		Zone: types.StringValue("US-EAST-04A"),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
 	}
 	resourceName := "test_policy"
 

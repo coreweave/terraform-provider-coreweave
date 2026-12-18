@@ -34,15 +34,24 @@ test('default is read-only and rejects unsafe inputs', () => {
     { INFR_ZONE: 'other' }]) assert.throws(() => plan(['42', 'inference'], { ...qa, ...env }));
 });
 
-test('both storage zones are covered, org policy runs once', () => {
+test('storage sweeps the lab and org policies once', () => {
   for (const mode of ['preview', 'sweep']) {
     const { commands, settings } = plan(['42', 'object_storage', mode], qa);
     assert.equal(settings.COREWEAVE_S3_ENDPOINT, 'https://cwobject-staging.com');
-    assert.equal(settings.TEST_ACC_SWEEP_ZONE, 'US-EAST-04A');
-    const first = ['testacc-sweep', 'SUITES=object_storage', 'SWEEP_DRY_RUN=' + (mode === 'preview')];
-    assert.deepEqual(commands, [first, [...first, 'TEST_ACC_SWEEP_ZONE=US-EAST-02A',
-      'TEST_ACC_SWEEP_RUN=coreweave_object_storage_bucket']]);
+    assert.equal(settings.TEST_ACC_SWEEP_ZONE, 'US-LAB-01A');
+    assert.deepEqual(commands, [['testacc-sweep', 'SUITES=object_storage', 'SWEEP_DRY_RUN=' + (mode === 'preview')]]);
   }
+});
+
+test('local validation is limited to storage and does not allow destructive sweeps', () => {
+  for (const mode of ['check', 'preview', 'required']) {
+    const local = plan(['local', 'object_storage', mode], qa);
+    assert.equal(local.pr, 'local');
+    assert.deepEqual(local.commands, plan(['42', 'object_storage', mode], qa).commands);
+    assert.equal(local.settings.TEST_ACC_SWEEP_ZONE, 'US-LAB-01A');
+  }
+  assert.throws(() => plan(['local', 'object_storage', 'sweep'], qa));
+  assert.throws(() => plan(['local', 'cks', 'required'], qa));
 });
 
 test('release profiles isolate heavy suites and opt into registry', () => {

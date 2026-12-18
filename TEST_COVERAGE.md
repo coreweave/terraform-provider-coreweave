@@ -121,13 +121,13 @@ Baseline on 2026-12-09 at `d9d95bd`, with no `COREWEAVE_*` variables set:
 
 ### Object Storage (`coreweave/object_storage`)
 
-All Object Storage live tests use zone `US-EAST-04A`.
+Live bucket operations use `US-LAB-01A`. The live suite checks the plan for a zone change and applies a name replacement in the lab.
 [`s3_convergence_test.go`](coreweave/object_storage/s3_convergence_test.go) covers the mutation and readback phases that every bucket subresource shares.
 [`resource_bucket_convergence_boundary_unit_test.go`](coreweave/object_storage/resource_bucket_convergence_boundary_unit_test.go) covers state retention when a create or update readback times out, for policy, versioning, lifecycle and inventory.
 
 | Resource | Covered on every PR | Live | Remaining risk and owner |
 | --- | --- | --- | --- |
-| `coreweave_object_storage_bucket` | TF: `TestObjectStoragePostCreateInvalidRegion` in [`resource_bucket_post_create_integration_test.go`](coreweave/object_storage/resource_bucket_post_create_integration_test.go) applies and destroys a bucket. Go: [`resource_bucket_create_unit_test.go`](coreweave/object_storage/resource_bucket_create_unit_test.go) covers ambiguous creates, reconciliation, propagation retries and identity retention on readiness timeout. [`resource_bucket_unit_test.go`](coreweave/object_storage/resource_bucket_unit_test.go) covers read retries and tags. | `TestBucketResource` in [`resource_bucket_test.go`](coreweave/object_storage/resource_bucket_test.go). | Tag updates, clearing, replacement and import are unverified on PRs. Remote tag drift and remote deletion are untested, because the live test changes tags only through Terraform and never deletes the bucket outside it. [CLDAPI-1066](https://coreweave.atlassian.net/browse/CLDAPI-1066). |
+| `coreweave_object_storage_bucket` | TF: `TestObjectStoragePostCreateInvalidRegion` in [`resource_bucket_post_create_integration_test.go`](coreweave/object_storage/resource_bucket_post_create_integration_test.go) applies and destroys a bucket. [`TestBucketZoneReplacement`](coreweave/object_storage/resource_bucket_test.go) applies a cross-zone replacement against the local S3 server and verifies cleanup. Go: [`resource_bucket_create_unit_test.go`](coreweave/object_storage/resource_bucket_create_unit_test.go) covers ambiguous creates, reconciliation, propagation retries and identity retention on readiness timeout. [`resource_bucket_unit_test.go`](coreweave/object_storage/resource_bucket_unit_test.go) covers read retries and tags. | `TestBucketResource` in [`resource_bucket_test.go`](coreweave/object_storage/resource_bucket_test.go). | Tag updates, clearing, name replacement and import are unverified on PRs. Remote tag drift and remote deletion are untested, because the live test changes tags only through Terraform and never deletes the bucket outside it. [CLDAPI-1066](https://coreweave.atlassian.net/browse/CLDAPI-1066). |
 | `coreweave_object_storage_access_key` | TF: `TestAccessKeyTerraformLifecycle` and `TestAccessKeyTerraformImportReplacementNeedsDuration` in [`resource_access_key_unit_test.go`](coreweave/object_storage/resource_access_key_unit_test.go). Protocol: the same file covers lifecycle, read states, import, validation, failure retry and deleted records. | `TestAccAccessKeyResource` in [`resource_access_key_test.go`](coreweave/object_storage/resource_access_key_test.go). | No local gap. Credit this coverage in [CLDAPI-1082](https://coreweave.atlassian.net/browse/CLDAPI-1082). |
 | `coreweave_object_storage_organization_access_policy` | Go: `TestOrganizationAccessPolicySchema` and `TestOrganizationAccessPolicyTestNames` in [`resource_organization_access_policy_test.go`](coreweave/object_storage/resource_organization_access_policy_test.go). | `TestOrganizationAccessPolicyResource` in the same file. | No local request or lifecycle test. Policy edits, lookup by name, import, deletion and denied calls are unverified on PRs. [CLDAPI-1072](https://coreweave.atlassian.net/browse/CLDAPI-1072). |
 | `coreweave_object_storage_bucket_lifecycle_configuration` | Go: [`resource_bucket_lifecycle_configuration_unit_test.go`](coreweave/object_storage/resource_bucket_lifecycle_configuration_unit_test.go) covers legacy prefix rules. [`resource_bucket_lifecycle_inventory_convergence_unit_test.go`](coreweave/object_storage/resource_bucket_lifecycle_inventory_convergence_unit_test.go) covers convergence retries. No TF test. | `TestBucketLifecycleConfiguration` and `TestBucketLifecycleConfiguration_MultiRule` in [`resource_bucket_lifecycle_configuration_test.go`](coreweave/object_storage/resource_bucket_lifecycle_configuration_test.go). | Apply, rule edits and removal, import, remote changes and destroy are unverified on PRs. [CLDAPI-1068](https://coreweave.atlassian.net/browse/CLDAPI-1068). |
@@ -234,12 +234,12 @@ The service account is created, updated, replaced by a taint and destroyed, for 
 | `cks` (required) | 9 | 36 | 26 | 56 |
 | `cks` (non-blocking `cluster_lifecycle`) | 1 | 7 | 3 | 7 |
 | `networking` | 7 | 20 | 10 | 17 |
-| `object_storage` | 13 | 62 | 42 | 86 |
+| `object_storage` | 13 | 62 | 41 | 84 |
 | `inference` | 7 | 16 | 7 | 17 |
 | `container_registry` | 10 | 30 | 24 | 37 |
 | `iam` | 2 | 9 | 5 | 8 |
 | `observability` (non-blocking) | 3 | 5 | 4 | 9 |
-| **Required total** | **49** | **174** | **114** | **221** |
+| **Required total** | **49** | **174** | **113** | **219** |
 
 `caller_identity` and the three Inference `*_parameters` cases only read data sources, so they change no resources.
 `networking` runs seven live subtests from three test functions.
