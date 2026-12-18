@@ -31,7 +31,7 @@ resource "coreweave_inference_deployment" "example" {
     min              = 1
     max              = 4
     priority         = 100
-    capacity_classes = ["CAPACITY_CLASS_RESERVED", "CAPACITY_CLASS_ON_DEMAND"]
+    capacity_classes = ["CAPACITY_CLASS_RESERVED", "CAPACITY_CLASS_PREEMPTIBLE"]
     concurrency      = 16
   }
 
@@ -45,5 +45,12 @@ resource "coreweave_inference_deployment" "example" {
   #   bucket          = "my-checkpoint-bucket"
   #   path_prefix     = "runs/my-model"
   #   transition_mode = "TRANSITION_MODE_ASYNC"
+  # }
+
+  # Optional: restrict external destinations. Platform-blocked destinations
+  # remain blocked in every mode. Omitting this object defaults to MODE_OPEN.
+  # egress = {
+  #   mode                          = "MODE_ALLOW_LIST"
+  #   allowed_destination_ip_ranges = ["203.0.113.0/24", "2001:db8::/32"]
   # }
 }
