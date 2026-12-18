@@ -37,6 +37,7 @@ func (s *runnerUpdateServer) ApplyAvailableUpdate(_ context.Context, req *sandbo
 		return nil, connect.Errorf(connect.CodeNotFound, "unexpected runner %s", req.RunnerId)
 	}
 	s.applies++
+	s.runner.TargetRevision = 3
 	return proto.Clone(s.runner).(*sandboxv1.ManagedRunner), nil
 }
 func (s *runnerUpdateServer) GetManagedRunner(_ context.Context, req *sandboxv1.GetManagedRunnerRequest) (*sandboxv1.ManagedRunner, error) {
@@ -46,16 +47,20 @@ func (s *runnerUpdateServer) GetManagedRunner(_ context.Context, req *sandboxv1.
 		return nil, connect.Errorf(connect.CodeNotFound, "unexpected runner %s", req.RunnerId)
 	}
 	s.reads++
-	s.runner.ActiveRevision = s.runner.TargetRevision
-	s.runner.InstallStatus = sandboxv1.RunnerInstallStatus_RUNNER_INSTALL_STATUS_READY
-	s.runner.ConnectionStatus = sandboxv1.RunnerConnectionStatus_RUNNER_CONNECTION_STATUS_CONNECTED
+	if s.applies > 0 {
+		s.runner.ActiveRevision = s.runner.TargetRevision
+		s.runner.InstallError = nil
+		s.runner.InstallStatus = sandboxv1.RunnerInstallStatus_RUNNER_INSTALL_STATUS_READY
+		s.runner.ConnectionStatus = sandboxv1.RunnerConnectionStatus_RUNNER_CONNECTION_STATUS_CONNECTED
+	}
 	return proto.Clone(s.runner).(*sandboxv1.ManagedRunner), nil
 }
 func startRunnerUpdateServer(t *testing.T) *runnerUpdateServer {
 	t.Helper()
 	s := &runnerUpdateServer{runner: &sandboxv1.ManagedRunner{
 		Identity: &sandboxv1.RunnerIdentity{RunnerId: actionExistingRunnerID}, ActiveRevision: 1, TargetRevision: 2,
-		InstallStatus:    sandboxv1.RunnerInstallStatus_RUNNER_INSTALL_STATUS_PROVISIONING,
+		InstallStatus:    sandboxv1.RunnerInstallStatus_RUNNER_INSTALL_STATUS_FAILED,
+		InstallError:     &sandboxv1.RunnerInstallError{Message: "previous installation failed"},
 		ConnectionStatus: sandboxv1.RunnerConnectionStatus_RUNNER_CONNECTION_STATUS_DISCONNECTED,
 	}}
 	rpc := connect.NewServer()
@@ -115,11 +120,11 @@ func TestManagedRunnerUpdateActionTerraform(t *testing.T) {
 			// Merely declaring an action or planning a trigger never upgrades a runner.
 			{Config: updateActionConfig("", "", 1), PostApplyFunc: check(0, 0)},
 			{Config: updateActionConfig("", updateActionTrigger, 2), PlanOnly: true, ExpectNonEmptyPlan: true},
-			{Config: updateActionConfig("", updateActionTrigger, 2), PreConfig: check(0, 0), PostApplyFunc: check(1, 1)},
+			{Config: updateActionConfig("", updateActionTrigger, 2), PreConfig: check(0, 0), PostApplyFunc: check(1, 2)},
 			// An unchanged apply does not invoke it again.
-			{Config: updateActionConfig("", updateActionTrigger, 2), PostApplyFunc: check(1, 1)},
+			{Config: updateActionConfig("", updateActionTrigger, 2), PostApplyFunc: check(1, 2)},
 			// An explicit second invocation is a no-op when already current.
-			{Config: updateActionConfig(`timeout = "1m"`, updateActionTrigger, 3), PostApplyFunc: check(2, 1)},
+			{Config: updateActionConfig(`timeout = "1m"`, updateActionTrigger, 3), PostApplyFunc: check(2, 3)},
 		},
 	})
 }

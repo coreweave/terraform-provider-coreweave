@@ -4,7 +4,7 @@ page_title: "coreweave_sandbox_managed_runner_apply_update Action - coreweave"
 subcategory: ""
 description: |-
   Applies the latest available version on a managed runner's release channel, bypassing maintenance windows and exclusions. Requires Terraform 1.14 or later and SANDBOX_ADMIN permission. The version is selected when the action runs; it is not pinned by the plan.
-  Invoking the action when the runner is already current does not create another revision. The action waits for the returned target revision to become active, ready, and connected. A concurrent change to the target revision fails the wait. Timeout or cancellation stops waiting but does not cancel or roll back the server-side rollout.
+  Invoking the action when the runner is already current does not create another revision. The action waits for the returned target revision to become active, ready, and connected. If the target advances, the action keeps waiting while the runner reports the same installation failure it reported before the update. If the wait times out, the diagnostic includes any persistent failure message. A concurrent change to the target revision fails the wait. Timeout or cancellation stops waiting but does not cancel or roll back the server-side rollout.
   Actions do not refresh Terraform resource state; refresh the managed runner resource afterward to observe its status. Declaring this action alone does not run it during an ordinary apply: invoke it explicitly with terraform apply -invoke=action.coreweave_sandbox_managed_runner_apply_update.example.
 ---
 
@@ -12,7 +12,7 @@ description: |-
 
 Applies the latest available version on a managed runner's release channel, bypassing maintenance windows and exclusions. Requires Terraform 1.14 or later and SANDBOX_ADMIN permission. The version is selected when the action runs; it is not pinned by the plan.
 
-Invoking the action when the runner is already current does not create another revision. The action waits for the returned target revision to become active, ready, and connected. A concurrent change to the target revision fails the wait. Timeout or cancellation stops waiting but does not cancel or roll back the server-side rollout.
+Invoking the action when the runner is already current does not create another revision. The action waits for the returned target revision to become active, ready, and connected. If the target advances, the action keeps waiting while the runner reports the same installation failure it reported before the update. If the wait times out, the diagnostic includes any persistent failure message. A concurrent change to the target revision fails the wait. Timeout or cancellation stops waiting but does not cancel or roll back the server-side rollout.
 
 Actions do not refresh Terraform resource state; refresh the managed runner resource afterward to observe its status. Declaring this action alone does not run it during an ordinary apply: invoke it explicitly with `terraform apply -invoke=action.coreweave_sandbox_managed_runner_apply_update.example`.
 
@@ -67,4 +67,4 @@ action "coreweave_sandbox_managed_runner_apply_update" "example" {
 
 ### Optional
 
-- `timeout` (String) Maximum duration for the update request and rollout wait, such as `30m` or `1h`. Must be a positive Go duration. Defaults to `30m`. Individual HTTP requests also respect the provider's HTTP timeout.
+- `timeout` (String) Maximum duration for the initial runner read, update request, and rollout wait, such as `30m` or `1h`. Must be a positive Go duration. Defaults to `30m`. Individual HTTP requests also respect the provider's HTTP timeout.

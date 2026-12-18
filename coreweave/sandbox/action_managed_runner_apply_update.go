@@ -14,6 +14,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/path"
 	"github.com/hashicorp/terraform-plugin-framework/schema/validator"
 	"github.com/hashicorp/terraform-plugin-framework/types"
+	"google.golang.org/protobuf/proto"
 )
 
 var (
@@ -36,7 +37,7 @@ func (a *ManagedRunnerApplyUpdateAction) Metadata(_ context.Context, req action.
 
 func (a *ManagedRunnerApplyUpdateAction) Schema(_ context.Context, _ action.SchemaRequest, resp *action.SchemaResponse) {
 	resp.Schema = schema.Schema{
-		MarkdownDescription: "Applies the latest available version on a managed runner's release channel, bypassing maintenance windows and exclusions. Requires Terraform 1.14 or later and SANDBOX_ADMIN permission. The version is selected when the action runs; it is not pinned by the plan.\n\nInvoking the action when the runner is already current does not create another revision. The action waits for the returned target revision to become active, ready, and connected. A concurrent change to the target revision fails the wait. Timeout or cancellation stops waiting but does not cancel or roll back the server-side rollout.\n\nActions do not refresh Terraform resource state; refresh the managed runner resource afterward to observe its status. Declaring this action alone does not run it during an ordinary apply: invoke it explicitly with `terraform apply -invoke=action.coreweave_sandbox_managed_runner_apply_update.example`.",
+		MarkdownDescription: "Applies the latest available version on a managed runner's release channel, bypassing maintenance windows and exclusions. Requires Terraform 1.14 or later and SANDBOX_ADMIN permission. The version is selected when the action runs; it is not pinned by the plan.\n\nInvoking the action when the runner is already current does not create another revision. The action waits for the returned target revision to become active, ready, and connected. If the target advances, the action keeps waiting while the runner reports the same installation failure it reported before the update. If the wait times out, the diagnostic includes any persistent failure message. A concurrent change to the target revision fails the wait. Timeout or cancellation stops waiting but does not cancel or roll back the server-side rollout.\n\nActions do not refresh Terraform resource state; refresh the managed runner resource afterward to observe its status. Declaring this action alone does not run it during an ordinary apply: invoke it explicitly with `terraform apply -invoke=action.coreweave_sandbox_managed_runner_apply_update.example`.",
 		Attributes: map[string]schema.Attribute{
 			"runner_id": schema.StringAttribute{
 				Required:            true,
@@ -45,7 +46,7 @@ func (a *ManagedRunnerApplyUpdateAction) Schema(_ context.Context, _ action.Sche
 			},
 			"timeout": schema.StringAttribute{
 				Optional:            true,
-				MarkdownDescription: "Maximum duration for the update request and rollout wait, such as `30m` or `1h`. Must be a positive Go duration. Defaults to `30m`. Individual HTTP requests also respect the provider's HTTP timeout.",
+				MarkdownDescription: "Maximum duration for the initial runner read, update request, and rollout wait, such as `30m` or `1h`. Must be a positive Go duration. Defaults to `30m`. Individual HTTP requests also respect the provider's HTTP timeout.",
 			},
 		},
 	}
@@ -114,6 +115,14 @@ type runnerUpdateClient interface {
 }
 
 func applyRunnerUpdate(ctx context.Context, client runnerUpdateClient, runnerID string, interval time.Duration, progress func(string)) error {
+	before, err := client.GetManagedRunner(ctx, &sandboxv1.GetManagedRunnerRequest{RunnerId: runnerID})
+	if err != nil {
+		return fmt.Errorf("reading runner %s before requesting an update: %w", runnerID, err)
+	}
+	if before.GetIdentity().GetRunnerId() != runnerID {
+		return fmt.Errorf("the server returned a different runner identity before the update")
+	}
+
 	progress(fmt.Sprintf("Requesting the latest channel update for runner %s (bypassing maintenance policy).", runnerID))
 	runner, err := client.ApplyAvailableUpdate(ctx, &sandboxv1.ApplyAvailableUpdateRequest{RunnerId: runnerID})
 	if err != nil {
@@ -122,6 +131,21 @@ func applyRunnerUpdate(ctx context.Context, client runnerUpdateClient, runnerID 
 	target := runner.GetTargetRevision()
 	if target <= 0 {
 		return fmt.Errorf("the update response has no target revision; inspect runner status before retrying")
+	}
+	// The target can advance before the controller clears the previous failure.
+	// Install errors have no revision, so compare the whole error (including
+	// occurrence time) only until we observe a status change.
+	const failed = sandboxv1.RunnerInstallStatus_RUNNER_INSTALL_STATUS_FAILED
+	previousFailure := target > before.GetTargetRevision() && before.GetInstallStatus() == failed
+	waitError := func(err error) error {
+		if previousFailure {
+			detail := "the last observed failure matched the failure from before the update"
+			if message := before.GetInstallError().GetMessage(); message != "" {
+				detail += ": " + message
+			}
+			err = fmt.Errorf("%w; %s", err, detail)
+		}
+		return fmt.Errorf("%w; the server-side rollout was not canceled", err)
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -132,7 +156,9 @@ func applyRunnerUpdate(ctx context.Context, client runnerUpdateClient, runnerID 
 		if runner.GetTargetRevision() != target {
 			return fmt.Errorf("runner %s target changed from revision %d to %d while waiting; inspect the concurrent update", runnerID, target, runner.GetTargetRevision())
 		}
-		if runner.GetInstallStatus() == sandboxv1.RunnerInstallStatus_RUNNER_INSTALL_STATUS_FAILED {
+		if runner.GetInstallStatus() != failed {
+			previousFailure = false
+		} else if !previousFailure || !proto.Equal(runner.GetInstallError(), before.GetInstallError()) {
 			return fmt.Errorf("runner %s installation failed for target revision %d: %s", runnerID, target, runner.GetInstallError().GetMessage())
 		}
 		if runner.GetActiveRevision() == target &&
@@ -144,12 +170,12 @@ func applyRunnerUpdate(ctx context.Context, client runnerUpdateClient, runnerID 
 		progress(fmt.Sprintf("Waiting for runner %s revision %d: active revision %d, %s, %s.", runnerID, target, runner.GetActiveRevision(), runner.GetInstallStatus(), runner.GetConnectionStatus()))
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("waiting for runner %s revision %d: %w; the server-side rollout was not canceled", runnerID, target, ctx.Err())
+			return waitError(fmt.Errorf("waiting for runner %s revision %d: %w", runnerID, target, ctx.Err()))
 		case <-ticker.C:
 		}
 		runner, err = client.GetManagedRunner(ctx, &sandboxv1.GetManagedRunnerRequest{RunnerId: runnerID})
 		if err != nil {
-			return fmt.Errorf("reading runner %s while waiting for revision %d: %w; the server-side rollout was not canceled", runnerID, target, err)
+			return waitError(fmt.Errorf("reading runner %s while waiting for revision %d: %w", runnerID, target, err))
 		}
 	}
 }
