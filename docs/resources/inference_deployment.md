@@ -61,6 +61,13 @@ resource "coreweave_inference_deployment" "example" {
   #   path_prefix     = "runs/my-model"
   #   transition_mode = "TRANSITION_MODE_ASYNC"
   # }
+
+  # Optional: restrict external destinations. Platform-blocked destinations
+  # remain blocked in every mode. Omitting this object defaults to MODE_OPEN.
+  # egress = {
+  #   mode                          = "MODE_ALLOW_LIST"
+  #   allowed_destination_ip_ranges = ["203.0.113.0/24", "2001:db8::/32"]
+  # }
 }
 ```
 
@@ -79,6 +86,7 @@ resource "coreweave_inference_deployment" "example" {
 ### Optional
 
 - `disabled` (Boolean) Whether the deployment is disabled.
+- `egress` (Attributes) External network access policy. Defaults to `MODE_OPEN`; removing this object resets the policy to open. Platform-blocked destinations remain blocked in every mode. Changes apply in place. (see [below for nested schema](#nestedatt--egress))
 - `hot_load` (Attributes) Checkpoint hot-loading configuration. Immutable after creation; adding, changing or removing it replaces the deployment. (see [below for nested schema](#nestedatt--hot_load))
 - `pd` (Attributes) Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place. (see [below for nested schema](#nestedatt--pd))
 - `traffic` (Attributes) Traffic configuration. Omit to accept the API default (weight 0, which normalizes to 100% when no other deployment shares the model name). After apply, `weight` is populated from the API. (see [below for nested schema](#nestedatt--traffic))
@@ -141,6 +149,18 @@ Optional:
 - `engine_config` (Map of String) Engine-specific configuration key/value pairs.
 - `engine_env` (Map of String) Engine-specific environment variables to inject into the model runtime container. Variable names must come from the selected engine version's server-side allow list, exposed by `data.coreweave_inference_deployment_parameters.<name>.runtime_engine_options[<engine>].versions[<version>].env_options`; unsupported names are rejected by the API.
 - `version` (String) The version of the engine. If not set, defaults to the latest available version. Must follow semver format (e.g. `1.2.3`).
+
+
+<a id="nestedatt--egress"></a>
+### Nested Schema for `egress`
+
+Required:
+
+- `mode` (String) External egress mode: `MODE_OPEN`, `MODE_CLOSED`, or `MODE_ALLOW_LIST`.
+
+Optional:
+
+- `allowed_destination_ip_ranges` (Set of String) Up to 50 unique IPv4 or IPv6 CIDR prefixes. Required and non-empty for `MODE_ALLOW_LIST`; must be empty for other modes.
 
 
 <a id="nestedatt--hot_load"></a>

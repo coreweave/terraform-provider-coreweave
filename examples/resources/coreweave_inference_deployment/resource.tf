@@ -46,4 +46,11 @@ resource "coreweave_inference_deployment" "example" {
   #   path_prefix     = "runs/my-model"
   #   transition_mode = "TRANSITION_MODE_ASYNC"
   # }
+
+  # Optional: restrict external destinations. Platform-blocked destinations
+  # remain blocked in every mode. Omitting this object defaults to MODE_OPEN.
+  # egress = {
+  #   mode                          = "MODE_ALLOW_LIST"
+  #   allowed_destination_ip_ranges = ["203.0.113.0/24", "2001:db8::/32"]
+  # }
 }

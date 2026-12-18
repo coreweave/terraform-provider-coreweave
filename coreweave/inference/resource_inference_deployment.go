@@ -265,6 +265,7 @@ type InferenceDeploymentResourceModel struct {
 	Traffic     *TrafficModel           `tfsdk:"traffic"`
 	HotLoad     *DeploymentHotLoadModel `tfsdk:"hot_load"`
 	PD          *DeploymentPDModel      `tfsdk:"pd"`
+	Egress      *DeploymentEgressModel  `tfsdk:"egress"`
 }
 
 func (r *InferenceDeploymentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -475,6 +476,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					},
 				},
 			},
+			"egress": deploymentEgressAttribute(),
 			"pd": schema.SingleNestedAttribute{
 				Optional:            true,
 				MarkdownDescription: "Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place.",
@@ -893,6 +895,7 @@ type deploymentFields struct {
 	Traffic     *inferencev1.DeploymentTraffic
 	HotLoad     *inferencev1.DeploymentHotLoad
 	PD          *inferencev1.DeploymentPD
+	Egress      *inferencev1.DeploymentEgress
 }
 
 // buildDeploymentFields extracts the fields common to both create and update requests
@@ -976,6 +979,9 @@ func buildDeploymentFields(ctx context.Context, m *InferenceDeploymentResourceMo
 	if !m.Autoscaling.Claims.IsNull() && !m.Autoscaling.Claims.IsUnknown() {
 		diagnostics.Append(m.Autoscaling.Claims.ElementsAs(ctx, &f.Autoscaling.Claims, false)...)
 	}
+	var egressDiags diag.Diagnostics
+	f.Egress, egressDiags = egressToProto(ctx, m.Egress)
+	diagnostics.Append(egressDiags...)
 	var pdDiags diag.Diagnostics
 	f.PD, pdDiags = pdToProto(ctx, m.PD)
 	diagnostics.Append(pdDiags...)
@@ -1027,6 +1033,7 @@ func toCreateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (
 		Traffic:     f.Traffic,
 		HotLoad:     f.HotLoad,
 		Pd:          f.PD,
+		Egress:      f.Egress,
 	}, diags
 }
 
@@ -1047,6 +1054,7 @@ func toUpdateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (
 		Traffic:     f.Traffic,
 		HotLoad:     f.HotLoad,
 		Pd:          f.PD,
+		Egress:      f.Egress,
 	}, diags
 }
 
@@ -1178,6 +1186,9 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 	m.Disabled = types.BoolValue(spec.GetDisabled())
 	m.SpecRevision = types.Int64Value(status.GetSpecRevision())
 	m.RolloutRevision = types.Int64Value(status.GetRolloutRevision())
+	egress, egressDiags := egressFromProto(spec.GetEgress())
+	diagnostics.Append(egressDiags...)
+	m.Egress = egress
 	if h := spec.GetHotLoad(); h != nil {
 		m.HotLoad = &DeploymentHotLoadModel{
 			Bucket: types.StringValue(h.GetBucket()), PathPrefix: types.StringValue(h.GetPathPrefix()),
