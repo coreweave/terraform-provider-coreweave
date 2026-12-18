@@ -252,23 +252,18 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 				),
 			},
 			{
-				// Leave the tags attribute out. State drops the attribute.
-				// The bucket already has no tags, so whether the provider
-				// sends another DeleteBucketTagging doesn't matter here.
-				PreConfig:        startStep,
+				// Leave the tags attribute out. The bucket has tags again,
+				// added outside Terraform, so the provider must delete them.
+				// State drops the attribute.
+				PreConfig: func() {
+					startStep()
+					fake.setBucketTags(t, bucketLifecycleTestBucket, driftedTags)
+				},
 				Config:           bucketLifecycleConfig(nil),
 				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
 				Check: resource.ComposeAggregateTestCheckFunc(
 					checkBucketLifecycleState(nil),
-					func(_ *terraform.State) error {
-						if got := len(requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opPutBucketTagging)); got != 0 {
-							return fmt.Errorf("PutBucketTagging requests in this step = %d, want 0", got)
-						}
-						if stored, _ := fake.bucket(bucketLifecycleTestBucket); len(stored.tags) != 0 {
-							return fmt.Errorf("stored tags = %v, want none", stored.tags)
-						}
-						return nil
-					},
+					checkStepRequests(0, 1, nil),
 				),
 			},
 			{
