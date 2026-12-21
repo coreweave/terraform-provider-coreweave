@@ -168,11 +168,9 @@ type fakeS3Error struct {
 	message string
 }
 
-// newFakeObjectStorage starts a fake for buckets in zone and points the
+// newFakeObjectStorage starts a fake with a default bucket zone and points the
 // provider's API and S3 endpoints at it with a dummy token. Because it sets
 // environment variables, the calling test must not run in parallel.
-//
-//nolint:unparam // Tests of zone handling will pass other zones.
 func newFakeObjectStorage(t *testing.T, zone string) *fakeObjectStorage {
 	t.Helper()
 
@@ -383,21 +381,16 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 			writeS3Error(w, r, http.StatusConflict, "BucketAlreadyOwnedByYou", "Your previous request to create the named bucket succeeded and you already own it")
 			return
 		}
-		// Store the zone the request asked for, so location reads return
-		// what the provider sent. A create without a location uses the
-		// fake's zone.
-		var configuration struct {
-			LocationConstraint string `xml:"LocationConstraint"`
-		}
+		zone := f.zone
 		if request.Body != "" {
-			if err := xml.Unmarshal([]byte(request.Body), &configuration); err != nil {
-				writeMalformedXML(w, r)
+			var configuration struct {
+				LocationConstraint string `xml:"LocationConstraint"`
+			}
+			if err := xml.Unmarshal([]byte(request.Body), &configuration); err != nil || configuration.LocationConstraint == "" {
+				writeS3Error(w, r, http.StatusBadRequest, "MalformedXML", "Expected a bucket location constraint")
 				return
 			}
-		}
-		zone := configuration.LocationConstraint
-		if zone == "" {
-			zone = f.zone
+			zone = configuration.LocationConstraint
 		}
 		f.buckets[request.Bucket] = &fakeS3Bucket{zone: zone}
 		w.Header().Set("Location", "/"+request.Bucket)

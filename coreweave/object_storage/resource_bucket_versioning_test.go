@@ -8,6 +8,7 @@ import (
 
 	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
+	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/hashicorp/terraform-plugin-testing/knownvalue"
@@ -59,7 +60,7 @@ func TestBucketVersioningResource(t *testing.T) {
 	randomInt := rand.IntN(100)
 	bucket := objectstorage.BucketResourceModel{
 		Name: types.StringValue(fmt.Sprintf("%sbucket-versioning-%d", AcceptanceTestPrefix, randomInt)),
-		Zone: types.StringValue("US-EAST-04A"),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
 	}
 	resourceName := "test_versioning"
 	steps := []resource.TestStep{

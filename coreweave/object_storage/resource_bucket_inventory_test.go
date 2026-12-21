@@ -109,7 +109,7 @@ func TestBucketInventoryBasic(t *testing.T) {
 	randomInt := rand.IntN(100000)
 	bucket := objectstorage.BucketResourceModel{
 		Name: types.StringValue(fmt.Sprintf("%sinv-bucket-%x", AcceptanceTestPrefix, randomInt)),
-		Zone: types.StringValue("US-EAST-04A"),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
 	}
 
 	resourceName := "test_inv"
@@ -229,7 +229,7 @@ func TestBucketInventoryIncludedObjectVersions(t *testing.T) {
 	randomInt := rand.IntN(100000)
 	bucket := objectstorage.BucketResourceModel{
 		Name: types.StringValue(fmt.Sprintf("%sinv-iov-%x", AcceptanceTestPrefix, randomInt)),
-		Zone: types.StringValue("US-EAST-04A"),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
 	}
 
 	resourceName := "test_inv_iov"
@@ -322,7 +322,7 @@ func TestBucketInventoryIncludedObjectVersionsInvalid(t *testing.T) {
 	randomInt := rand.IntN(100000)
 	bucket := objectstorage.BucketResourceModel{
 		Name: types.StringValue(fmt.Sprintf("%sinv-invalid-%x", AcceptanceTestPrefix, randomInt)),
-		Zone: types.StringValue("US-EAST-04A"),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
 	}
 
 	destArn := fmt.Sprintf("arn:aws:s3:::%s", bucket.Name.ValueString())
@@ -368,7 +368,7 @@ func TestBucketInventoryDisappears(t *testing.T) {
 	randomInt := rand.IntN(100000)
 	bucket := objectstorage.BucketResourceModel{
 		Name: types.StringValue(fmt.Sprintf("%sinv-disp-%x", AcceptanceTestPrefix, randomInt)),
-		Zone: types.StringValue("US-EAST-04A"),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
 	}
 
 	resourceName := "test_inv_disappear"

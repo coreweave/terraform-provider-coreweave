@@ -1,5 +1,32 @@
 # Changelog
 
+## [0.31.0](https://github.com/coreweave/terraform-provider-coreweave/compare/v0.30.0...v0.31.0) (2026-12-18)
+
+
+### Features
+
+* expose the provider constructor for Go consumers ([#574](https://github.com/coreweave/terraform-provider-coreweave/issues/574)) ([19847c3](https://github.com/coreweave/terraform-provider-coreweave/commit/19847c30dd08e8ce89bb5ca6c4ead8e4db26ec08))
+* **iam:** manage service account activation state ([#577](https://github.com/coreweave/terraform-provider-coreweave/issues/577)) ([13eabb4](https://github.com/coreweave/terraform-provider-coreweave/commit/13eabb40cd4a1e0b5754cbd1c21fa543f0e223d3))
+* **object_storage:** add metadata_table_enabled to bucket settings ([#576](https://github.com/coreweave/terraform-provider-coreweave/issues/576)) ([24197e8](https://github.com/coreweave/terraform-provider-coreweave/commit/24197e821e7e5c6d4f036a2b86fed62a78b18afe))
+* **observability:** telemetry relay endpoints, pipelines and streams ([#476](https://github.com/coreweave/terraform-provider-coreweave/issues/476)) ([21397f7](https://github.com/coreweave/terraform-provider-coreweave/commit/21397f78c4e421767f4b569c7ce6824c61b7c3fa))
+* **sandbox:** add managed runner update action ([#518](https://github.com/coreweave/terraform-provider-coreweave/issues/518)) ([7611a0a](https://github.com/coreweave/terraform-provider-coreweave/commit/7611a0abd66fad0cf6385fb66d5be2f102cba12b))
+
+
+### Bug Fixes
+
+* **ci:** stream non-blocking acceptance test logs ([#570](https://github.com/coreweave/terraform-provider-coreweave/issues/570)) ([562bfa8](https://github.com/coreweave/terraform-provider-coreweave/commit/562bfa8f1e4ac8ff006e63ebfa991f38148aaa0d))
+* **cks_cluster:** Define all the oidc vars ([#525](https://github.com/coreweave/terraform-provider-coreweave/issues/525)) ([7110620](https://github.com/coreweave/terraform-provider-coreweave/commit/711062021b5163a7d5f923b1b90c3a949e1881a3))
+* **networking:** plan false for empty VPC ingress and egress objects ([#616](https://github.com/coreweave/terraform-provider-coreweave/issues/616)) ([31e28db](https://github.com/coreweave/terraform-provider-coreweave/commit/31e28db35fc63dc9c55217cba9cf6a591ccb8381))
+* use data source wording in data source configure errors ([#533](https://github.com/coreweave/terraform-provider-coreweave/issues/533)) ([3a848a8](https://github.com/coreweave/terraform-provider-coreweave/commit/3a848a8919fe288e65573611ed5555b4ebd38203))
+
+
+### Dependency Updates
+
+* **cks:** update cks generated clients ([#621](https://github.com/coreweave/terraform-provider-coreweave/issues/621)) ([c01d50e](https://github.com/coreweave/terraform-provider-coreweave/commit/c01d50e6055cbccd34eabe7bd19b4393fcfc1999))
+* update aws sdk ([#591](https://github.com/coreweave/terraform-provider-coreweave/issues/591)) ([b04d32f](https://github.com/coreweave/terraform-provider-coreweave/commit/b04d32f98f4533854bc9a1589616d371b4332cae))
+* update go ( 1.27.4 → 1.27.5 ) ([#615](https://github.com/coreweave/terraform-provider-coreweave/issues/615)) ([d88db9c](https://github.com/coreweave/terraform-provider-coreweave/commit/d88db9cd8b608f7ce42623169b1722b3f84de5fc))
+* update terraform plugin libraries ([#620](https://github.com/coreweave/terraform-provider-coreweave/issues/620)) ([68982b4](https://github.com/coreweave/terraform-provider-coreweave/commit/68982b4554c5e6d4535fb10f0149030392ae3ab6))
+
 ## [0.30.0](https://github.com/coreweave/terraform-provider-coreweave/compare/v0.29.0...v0.30.0) (2026-12-11)
 
 
