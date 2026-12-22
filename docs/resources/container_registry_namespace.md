@@ -21,7 +21,7 @@ An interrupted create can leave a tainted resource. Inspect the remote namespace
 ```terraform
 resource "coreweave_container_registry_namespace" "images" {
   name                = "example-images"
-  zone                = "US-LAB-01A"
+  zone                = "US-EAST-04A"
   storage_quota_bytes = 107374182400
   force_destroy       = false
 
