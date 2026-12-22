@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
-	"slices"
-	"strings"
 	"testing"
 
 	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
@@ -30,43 +28,23 @@ const (
 	bucketLifecycleTagsCount       = "tags.%"
 )
 
-// bucketLifecycleConfig returns the test bucket's configuration. Nil tags
-// leave the tags attribute out, and an empty map sets it to an empty map.
-func bucketLifecycleConfig(tags map[string]string) string {
-	tagsAttribute := ""
+// bucketLifecycleModel returns the test bucket with tags. Nil tags leave the
+// tags attribute out, and an empty map sets it to an empty map.
+func bucketLifecycleModel(tags map[string]string) objectstorage.BucketResourceModel {
+	model := objectstorage.BucketResourceModel{
+		Name: types.StringValue(bucketLifecycleTestBucket),
+		Zone: types.StringValue(bucketLifecycleTestZone),
+		Tags: types.MapNull(types.StringType),
+	}
 	if tags != nil {
-		var tagLines strings.Builder
-		for _, key := range slices.Sorted(maps.Keys(tags)) {
-			fmt.Fprintf(&tagLines, "    %s = %q\n", key, tags[key])
+		values := make(map[string]attr.Value, len(tags))
+		for key, value := range tags {
+			values[key] = types.StringValue(value)
 		}
-		tagsAttribute = fmt.Sprintf("\n  tags = {\n%s  }\n", tagLines.String())
+		model.Tags = types.MapValueMust(types.StringType, values)
 	}
 
-	return fmt.Sprintf(`
-resource "coreweave_object_storage_bucket" "test" {
-  name = %q
-  zone = %q
-%s}
-`, bucketLifecycleTestBucket, bucketLifecycleTestZone, tagsAttribute)
-}
-
-// checkBucketLifecycleState checks the bucket's name, zone and tags in
-// Terraform state.
-func checkBucketLifecycleState(tags map[string]string) resource.TestCheckFunc {
-	checks := []resource.TestCheckFunc{
-		resource.TestCheckResourceAttr(bucketLifecycleResource, "name", bucketLifecycleTestBucket),
-		resource.TestCheckResourceAttr(bucketLifecycleResource, "zone", bucketLifecycleTestZone),
-	}
-	if tags == nil {
-		checks = append(checks, resource.TestCheckNoResourceAttr(bucketLifecycleResource, bucketLifecycleTagsCount))
-	} else {
-		checks = append(checks, resource.TestCheckResourceAttr(bucketLifecycleResource, bucketLifecycleTagsCount, fmt.Sprint(len(tags))))
-	}
-	for key, value := range tags {
-		checks = append(checks, resource.TestCheckResourceAttr(bucketLifecycleResource, "tags."+key, value))
-	}
-
-	return resource.ComposeAggregateTestCheckFunc(checks...)
+	return model
 }
 
 // TestObjectStorageBucketLifecycle runs a tagged bucket through Terraform
@@ -119,82 +97,79 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 			return nil
 		}
 	}
-	expectAction := func(action plancheck.ResourceActionType) resource.ConfigPlanChecks {
-		return resource.ConfigPlanChecks{
-			PreApply: []plancheck.PlanCheck{plancheck.ExpectResourceAction(bucketLifecycleResource, action)},
+	// bucketStep applies the bucket with tags. createBucketTestStep renders
+	// the configuration and checks the name, zone and tags in state.
+	// setup, when not nil, runs before the step to change the fake outside
+	// Terraform. checks run after the apply.
+	bucketStep := func(name string, tags map[string]string, planCheck plancheck.PlanCheck, setup func(), checks ...resource.TestCheckFunc) resource.TestStep {
+		step := createBucketTestStep(t.Context(), t, bucketTestStep{
+			TestName:     name,
+			ResourceName: "test",
+			Bucket:       bucketLifecycleModel(tags),
+			ConfigPlanChecks: resource.ConfigPlanChecks{
+				PreApply: []plancheck.PlanCheck{planCheck},
+			},
+		})
+		logStepName := step.PreConfig
+		step.PreConfig = func() {
+			logStepName()
+			startStep()
+			if setup != nil {
+				setup()
+			}
 		}
+		step.Check = resource.ComposeAggregateTestCheckFunc(checks...)
+
+		return step
+	}
+	expectAction := func(action plancheck.ResourceActionType) plancheck.PlanCheck {
+		return plancheck.ExpectResourceAction(bucketLifecycleResource, action)
+	}
+	addTagsOutsideTerraform := func() {
+		fake.setBucketTags(t, bucketLifecycleTestBucket, driftedTags)
 	}
 
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: localTestProviderFactories(t),
 		Steps: []resource.TestStep{
-			{
-				// Apply a tagged bucket.
-				PreConfig: startStep,
-				Config:    bucketLifecycleConfig(initialTags),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					checkBucketLifecycleState(initialTags),
-					checkStepRequests(1, 0, initialTags),
-					func(_ *terraform.State) error {
-						// The provider asked for this name and zone.
-						stored, _ := fake.bucket(bucketLifecycleTestBucket)
-						if stored.zone != bucketLifecycleTestZone {
-							return fmt.Errorf("requested zone = %q, want %q", stored.zone, bucketLifecycleTestZone)
-						}
-						if got := fake.count(opCreateBucket); got != 1 {
-							return fmt.Errorf("CreateBucket requests = %d, want 1", got)
-						}
-						return nil
-					},
-				),
-			},
-			{
-				// Refresh reads the name, zone and tags back from the fake,
-				// and the same configuration plans no changes.
-				PreConfig: startStep,
-				Config:    bucketLifecycleConfig(initialTags),
-				ConfigPlanChecks: resource.ConfigPlanChecks{
-					PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+			bucketStep("apply a tagged bucket", initialTags, expectAction(plancheck.ResourceActionCreate), nil,
+				checkStepRequests(1, 0, initialTags),
+				func(_ *terraform.State) error {
+					// The provider asked for this name and zone.
+					stored, _ := fake.bucket(bucketLifecycleTestBucket)
+					if stored.zone != bucketLifecycleTestZone {
+						return fmt.Errorf("requested zone = %q, want %q", stored.zone, bucketLifecycleTestZone)
+					}
+					if got := fake.count(opCreateBucket); got != 1 {
+						return fmt.Errorf("CreateBucket requests = %d, want 1", got)
+					}
+					return nil
 				},
-				Check: resource.ComposeAggregateTestCheckFunc(
-					checkBucketLifecycleState(initialTags),
-					checkStepRequests(0, 0, initialTags),
-					func(_ *terraform.State) error {
-						// Refresh read the tags during this step. Create also
-						// reads them, so earlier requests don't count.
-						got := requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opGetBucketTagging)
-						if len(got) == 0 || got[len(got)-1] != http.StatusOK {
-							return fmt.Errorf("GetBucketTagging statuses during refresh = %v, want a read that returns %d", got, http.StatusOK)
-						}
-						return nil
-					},
-				),
-			},
-			{
-				// Change the tags. One write replaces the whole tag set.
-				PreConfig:        startStep,
-				Config:           bucketLifecycleConfig(changedTags),
-				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					checkBucketLifecycleState(changedTags),
-					checkStepRequests(1, 0, changedTags),
-				),
-			},
-			{
-				// Tags changed outside Terraform are drift. Refresh reads
-				// them, so the unchanged configuration plans an update, and
-				// applying it restores the configured tags.
-				PreConfig: func() {
-					startStep()
-					fake.setBucketTags(t, bucketLifecycleTestBucket, driftedTags)
+			),
+			// Refresh reads the name, zone and tags back from the fake, and
+			// the same configuration plans no changes.
+			bucketStep("refresh to an empty plan", initialTags, plancheck.ExpectEmptyPlan(), nil,
+				checkStepRequests(0, 0, initialTags),
+				func(_ *terraform.State) error {
+					// Refresh read the tags during this step. Create also
+					// reads them, so earlier requests don't count.
+					got := requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opGetBucketTagging)
+					if len(got) == 0 || got[len(got)-1] != http.StatusOK {
+						return fmt.Errorf("GetBucketTagging statuses during refresh = %v, want a read that returns %d", got, http.StatusOK)
+					}
+					return nil
 				},
-				Config:           bucketLifecycleConfig(changedTags),
-				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					checkBucketLifecycleState(changedTags),
-					checkStepRequests(1, 0, changedTags),
-				),
-			},
+			),
+			// One write replaces the whole tag set.
+			bucketStep("change the tags", changedTags, expectAction(plancheck.ResourceActionUpdate), nil,
+				checkStepRequests(1, 0, changedTags),
+			),
+			// Tags changed outside Terraform are drift. Refresh reads them,
+			// so the unchanged configuration plans an update, and applying
+			// it restores the configured tags.
+			bucketStep("restore tags after remote drift", changedTags, expectAction(plancheck.ResourceActionUpdate), addTagsOutsideTerraform,
+				checkStepRequests(1, 0, changedTags),
+			),
 			{
 				// Import by bucket name. Import knows only the name, so the
 				// zone and tags in the imported state come from the fake.
@@ -230,46 +205,21 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 					return checkStepRequests(0, 0, changedTags)(nil)
 				},
 			},
-			{
-				// Clear the tags with an empty map. The provider deletes the
-				// tag set and keeps an empty map in state.
-				PreConfig:        startStep,
-				Config:           bucketLifecycleConfig(map[string]string{}),
-				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					checkBucketLifecycleState(map[string]string{}),
-					checkStepRequests(0, 1, nil),
-				),
-			},
-			{
-				// Tags added outside Terraform to a bucket configured
-				// without any are drift too, and applying removes them.
-				PreConfig: func() {
-					startStep()
-					fake.setBucketTags(t, bucketLifecycleTestBucket, driftedTags)
-				},
-				Config:           bucketLifecycleConfig(map[string]string{}),
-				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					checkBucketLifecycleState(map[string]string{}),
-					checkStepRequests(0, 1, nil),
-				),
-			},
-			{
-				// Leave the tags attribute out. The bucket has tags again,
-				// added outside Terraform, so the provider must delete them.
-				// State drops the attribute.
-				PreConfig: func() {
-					startStep()
-					fake.setBucketTags(t, bucketLifecycleTestBucket, driftedTags)
-				},
-				Config:           bucketLifecycleConfig(nil),
-				ConfigPlanChecks: expectAction(plancheck.ResourceActionUpdate),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					checkBucketLifecycleState(nil),
-					checkStepRequests(0, 1, nil),
-				),
-			},
+			// The provider deletes the tag set and keeps an empty map in
+			// state.
+			bucketStep("clear the tags with an empty map", map[string]string{}, expectAction(plancheck.ResourceActionUpdate), nil,
+				checkStepRequests(0, 1, nil),
+			),
+			// Tags added outside Terraform to a bucket configured without
+			// any are drift too, and applying removes them.
+			bucketStep("remove tags added outside Terraform", map[string]string{}, expectAction(plancheck.ResourceActionUpdate), addTagsOutsideTerraform,
+				checkStepRequests(0, 1, nil),
+			),
+			// The bucket has tags again, added outside Terraform, so the
+			// provider must delete them. State drops the attribute.
+			bucketStep("leave the tags attribute out", nil, expectAction(plancheck.ResourceActionUpdate), addTagsOutsideTerraform,
+				checkStepRequests(0, 1, nil),
+			),
 			{
 				// A bucket deleted outside Terraform drops from state on
 				// refresh. The refresh doesn't create it again, so the plan
@@ -290,23 +240,17 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 					return nil
 				},
 			},
-			{
-				// The same configuration then plans a create, and applying
-				// it creates the bucket again.
-				PreConfig:        startStep,
-				Config:           bucketLifecycleConfig(nil),
-				ConfigPlanChecks: expectAction(plancheck.ResourceActionCreate),
-				Check: resource.ComposeAggregateTestCheckFunc(
-					checkBucketLifecycleState(nil),
-					checkStepRequests(0, 0, nil),
-					func(_ *terraform.State) error {
-						if got := len(requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opCreateBucket)); got != 1 {
-							return fmt.Errorf("CreateBucket requests in this step = %d, want 1", got)
-						}
-						return nil
-					},
-				),
-			},
+			// The same configuration then plans a create, and applying it
+			// creates the bucket again.
+			bucketStep("create the bucket again", nil, expectAction(plancheck.ResourceActionCreate), nil,
+				checkStepRequests(0, 0, nil),
+				func(_ *terraform.State) error {
+					if got := len(requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opCreateBucket)); got != 1 {
+						return fmt.Errorf("CreateBucket requests in this step = %d, want 1", got)
+					}
+					return nil
+				},
+			),
 		},
 	})
 
