@@ -17,8 +17,9 @@ import (
 )
 
 const (
-	bucketPolicyTestBucket   = "tf-acc-objs-bucket-policy"
-	bucketPolicyTestResource = "coreweave_object_storage_bucket_policy.test"
+	bucketPolicyTestBucket         = "tf-acc-objs-bucket-policy"
+	bucketPolicyTestResource       = "coreweave_object_storage_bucket_policy.test"
+	bucketPolicyTestBucketResource = "coreweave_object_storage_bucket.test_bucket"
 
 	// bucketPolicyTestPolicy is the configured policy.
 	bucketPolicyTestPolicy = `{"Version":"2012-10-17","Statement":[` +
@@ -81,6 +82,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 	// stepStart is how many requests the fake had received when the current
 	// step started, so a step's checks count only its own requests.
 	var stepStart int
+	startStep := func() { stepStart = len(fake.requests()) }
 	// checkStepRequests checks the PutBucketPolicy requests the current step
 	// sent, and that the fake stores the configured policy after it.
 	checkStepRequests := func(wantPuts int) resource.TestCheckFunc {
@@ -126,16 +128,17 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 	// renders the bucket and its policy and checks the policy's bucket and
 	// exact policy text in state. setup, when not nil, runs before the step
 	// to change the fake outside Terraform.
+	bucket := objectstorage.BucketResourceModel{
+		Name: types.StringValue(bucketPolicyTestBucket),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
+		Tags: types.MapNull(types.StringType),
+	}
 	policyStep := func(name string, planCheck plancheck.PlanCheck, setup func(), checks ...resource.TestCheckFunc) resource.TestStep {
 		step := createBucketPolicyTestStep(t.Context(), t, bucketPolicyTestStep{
 			name:         name,
 			resourceName: "test",
-			bucket: objectstorage.BucketResourceModel{
-				Name: types.StringValue(bucketPolicyTestBucket),
-				Zone: types.StringValue(testutil.AcceptanceTestZone),
-				Tags: types.MapNull(types.StringType),
-			},
-			rawPolicy: aws.String(bucketPolicyTestPolicy),
+			bucket:       bucket,
+			rawPolicy:    aws.String(bucketPolicyTestPolicy),
 			configPlanChecks: resource.ConfigPlanChecks{
 				PreApply: []plancheck.PlanCheck{planCheck},
 			},
@@ -143,7 +146,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 		logStepName := step.PreConfig
 		step.PreConfig = func() {
 			logStepName()
-			stepStart = len(fake.requests())
+			startStep()
 			if setup != nil {
 				setup()
 			}
@@ -187,6 +190,88 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, bucketPolicyTestDriftedPolicy) },
 				checkStepRequests(1),
 			),
+			{
+				// Import by bucket name. Import knows only the name, so the
+				// policy in the imported state comes from the fake.
+				// Terraform refreshes right after importing, so this state
+				// is the result of ImportState followed by Read.
+				// ImportStateVerify also compares it with the state the
+				// earlier steps left.
+				PreConfig:                            startStep,
+				ResourceName:                         bucketPolicyTestResource,
+				ImportState:                          true,
+				ImportStateId:                        bucketPolicyTestBucket,
+				ImportStateVerify:                    true,
+				ImportStateVerifyIdentifierAttribute: "bucket",
+				ImportStateCheck: func(states []*terraform.InstanceState) error {
+					if len(states) != 1 {
+						return fmt.Errorf("imported resources = %d, want 1", len(states))
+					}
+					attributes := states[0].Attributes
+					if got := attributes["bucket"]; got != bucketPolicyTestBucket {
+						return fmt.Errorf("imported bucket = %q, want %q", got, bucketPolicyTestBucket)
+					}
+					var imported objectstorage.PolicyDocument
+					if err := json.Unmarshal([]byte(attributes["policy"]), &imported); err != nil {
+						return fmt.Errorf("imported policy %q is not a policy: %w", attributes["policy"], err)
+					}
+					if !reflect.DeepEqual(imported, configured) {
+						return fmt.Errorf("imported policy = %+v, want %+v", imported, configured)
+					}
+					// Import only reads.
+					return checkStepRequests(0)(nil)
+				},
+			},
+			// Removing the policy from the configuration destroys it and
+			// leaves the bucket alone.
+			func() resource.TestStep {
+				step := createBucketTestStep(t.Context(), t, bucketTestStep{
+					TestName:     "destroy the policy and keep the bucket",
+					ResourceName: "test_bucket",
+					Bucket:       bucket,
+					ConfigPlanChecks: resource.ConfigPlanChecks{
+						PreApply: []plancheck.PlanCheck{
+							plancheck.ExpectResourceAction(bucketPolicyTestResource, plancheck.ResourceActionDestroy),
+							plancheck.ExpectResourceAction(bucketPolicyTestBucketResource, plancheck.ResourceActionNoop),
+						},
+					},
+				})
+				logStepName := step.PreConfig
+				step.PreConfig = func() {
+					logStepName()
+					startStep()
+				}
+				step.Check = func(state *terraform.State) error {
+					if _, inState := state.RootModule().Resources[bucketPolicyTestResource]; inState {
+						return fmt.Errorf("%s is still in state after it was destroyed", bucketPolicyTestResource)
+					}
+					requests := fake.requests()[stepStart:]
+					if got := requestStatuses(requests, bucketPolicyTestBucket, opDeleteBucketPolicy); len(got) != 1 || got[0] != http.StatusNoContent {
+						return fmt.Errorf("DeleteBucketPolicy statuses in this step = %v, want [%d]", got, http.StatusNoContent)
+					}
+					if got := len(requestStatuses(requests, bucketPolicyTestBucket, opDeleteBucket)); got != 0 {
+						return fmt.Errorf("DeleteBucket requests in this step = %d, want 0", got)
+					}
+					stored, exists := fake.bucket(bucketPolicyTestBucket)
+					if !exists {
+						return fmt.Errorf("bucket %q is missing from the fake after its policy was destroyed", bucketPolicyTestBucket)
+					}
+					if stored.policy != "" {
+						return fmt.Errorf("stored policy = %q, want none", stored.policy)
+					}
+					return nil
+				}
+
+				return step
+			}(),
 		},
 	})
+
+	// The final destroy removes the bucket, with no second policy delete.
+	if _, exists := fake.bucket(bucketPolicyTestBucket); exists {
+		t.Errorf("bucket %q still exists in the fake after destroy", bucketPolicyTestBucket)
+	}
+	if got := fake.count(opDeleteBucketPolicy); got != 1 {
+		t.Errorf("DeleteBucketPolicy requests = %d, want 1", got)
+	}
 }
