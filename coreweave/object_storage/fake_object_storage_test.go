@@ -208,16 +208,16 @@ func newFakeObjectStorage(t *testing.T, zone string) *fakeObjectStorage {
 	return fake
 }
 
-// CreateAccessKeyFromJWT issues the dummy S3 credentials the provider uses to
+// CreateAccessKeyFromApiToken issues the dummy S3 credentials the provider uses to
 // sign requests to the fake.
-func (f *fakeObjectStorage) CreateAccessKeyFromJWT(
+func (f *fakeObjectStorage) CreateAccessKeyFromApiToken( //nolint:staticcheck // ST1003: Match the generated CWObjectClient method.
 	_ context.Context,
-	_ *cwobjectv1.CreateAccessKeyFromJWTRequest,
-) (*cwobjectv1.CreateAccessKeyFromJWTResponse, error) {
-	return &cwobjectv1.CreateAccessKeyFromJWTResponse{
-		AccessKeyId: "test-access-key",
-		SecretKey:   "test-secret-key",
-		Expiry:      timestamppb.New(time.Now().Add(time.Hour)),
+	_ *cwobjectv1.CreateAccessKeyFromApiTokenRequest,
+) (*cwobjectv1.CreateAccessKeyFromApiTokenResponse, error) {
+	return &cwobjectv1.CreateAccessKeyFromApiTokenResponse{
+		AccessKeyId:     "test-access-key",
+		SecretAccessKey: "test-secret-key",
+		Expiration:      timestamppb.New(time.Now().Add(time.Hour)),
 	}, nil
 }
 
