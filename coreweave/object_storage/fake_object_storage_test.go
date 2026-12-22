@@ -277,6 +277,21 @@ func (f *fakeObjectStorage) setBucketTags(t *testing.T, name string, tags map[st
 	stored.tags = maps.Clone(tags)
 }
 
+// setBucketPolicy replaces the named bucket's policy without an S3 request, as
+// a change made outside Terraform would. An empty policy removes it.
+func (f *fakeObjectStorage) setBucketPolicy(t *testing.T, name, policy string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stored, exists := f.buckets[name]
+	if !exists {
+		t.Fatalf("bucket %q is missing from the fake", name)
+	}
+	stored.policy = policy
+}
+
 // addBucket stores a bucket without an S3 request, as one created outside
 // Terraform would exist.
 func (f *fakeObjectStorage) addBucket(t *testing.T, name, zone string, tags map[string]string) {
@@ -773,6 +788,17 @@ func TestFakeObjectStorageChangesBucketsOutsideS3(t *testing.T) {
 	}
 	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, "<Key>creator</Key><Value>someone-else</Value>") {
 		t.Errorf("GetBucketTagging = %d %q, want %d with the creator tag", status, body, http.StatusOK)
+	}
+
+	// A policy set outside S3 requests is served as stored, and an empty
+	// policy removes it.
+	fake.setBucketPolicy(t, "bucket", `{"Version":"2012-10-17","Statement":[]}`)
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?policy", ""); status != http.StatusOK || body != `{"Version":"2012-10-17","Statement":[]}` {
+		t.Errorf("GetBucketPolicy = %d %q, want %d with the stored policy", status, body, http.StatusOK)
+	}
+	fake.setBucketPolicy(t, "bucket", "")
+	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?policy", ""); got != http.StatusNotFound {
+		t.Errorf("GetBucketPolicy after removing the policy = %d, want %d", got, http.StatusNotFound)
 	}
 
 	// A bucket deleted outside S3 requests no longer exists.
