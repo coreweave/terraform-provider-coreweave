@@ -253,23 +253,35 @@ func TestFakeObjectStorageRecordsErrorCodes(t *testing.T) {
 	}
 
 	// A missing policy and a missing bucket both answer 404. Only the
-	// recorded error code tells them apart.
-	fakeS3Status(t, fake, http.MethodGet, "/demo?policy", "")
-	fakeS3Status(t, fake, http.MethodGet, "/"+absentBucket+"?policy", "")
-	fakeS3Status(t, fake, http.MethodGet, "/demo?location", "")
-	// A failed HEAD response has no body, so the client gets no code and
-	// the log records none.
-	fakeS3Status(t, fake, http.MethodHead, "/"+absentBucket, "")
-
-	requests := fake.requests()
-	for i, want := range []fakeS3Request{
-		{Operation: opGetBucketPolicy, Bucket: "demo", Status: http.StatusNotFound, ErrorCode: "NoSuchBucketPolicy"},
-		{Operation: opGetBucketPolicy, Bucket: absentBucket, Status: http.StatusNotFound, ErrorCode: "NoSuchBucket"},
-		{Operation: opGetBucketLocation, Bucket: "demo", Status: http.StatusOK},
-		{Operation: opHeadBucket, Bucket: absentBucket, Status: http.StatusNotFound},
+	// error code tells them apart, so the response must send it and the log
+	// must record the same one.
+	for i, test := range []struct {
+		method, path string
+		want         fakeS3Request
+	}{
+		{http.MethodGet, "/demo?policy", fakeS3Request{Operation: opGetBucketPolicy, Bucket: "demo", Status: http.StatusNotFound, ErrorCode: "NoSuchBucketPolicy"}},
+		{http.MethodGet, "/" + absentBucket + "?policy", fakeS3Request{Operation: opGetBucketPolicy, Bucket: absentBucket, Status: http.StatusNotFound, ErrorCode: "NoSuchBucket"}},
+		{http.MethodGet, "/demo?location", fakeS3Request{Operation: opGetBucketLocation, Bucket: "demo", Status: http.StatusOK}},
+		// A failed HEAD response has no body, so the client gets no code
+		// and the log records none.
+		{http.MethodHead, "/" + absentBucket, fakeS3Request{Operation: opHeadBucket, Bucket: absentBucket, Status: http.StatusNotFound}},
 	} {
-		if got := requests[i+1]; got != want {
-			t.Errorf("request %d = %+v, want %+v", i+1, got, want)
+		status, body := fakeS3Response(t, fake, test.method, test.path, "")
+		if status != test.want.Status {
+			t.Errorf("%s %s status = %d, want %d", test.method, test.path, status, test.want.Status)
+		}
+		// The response carries the wanted code, or no code at all.
+		if test.want.ErrorCode == "" {
+			if strings.Contains(body, "<Code>") {
+				t.Errorf("%s %s response %q carries an error code, want none", test.method, test.path, body)
+			}
+		} else if sent := "<Code>" + test.want.ErrorCode + "</Code>"; !strings.Contains(body, sent) {
+			t.Errorf("%s %s response %q doesn't contain %s", test.method, test.path, body, sent)
+		}
+
+		// requests()[0] is the CreateBucket above.
+		if got := fake.requests()[i+1]; got != test.want {
+			t.Errorf("logged request for %s %s = %+v, want %+v", test.method, test.path, got, test.want)
 		}
 	}
 }
