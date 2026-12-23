@@ -70,7 +70,7 @@ func NewClientWithOptions(
 	// Honor server retry delays and jitter the bounded exponential fallback.
 	rc.Backoff = retryBackoff
 	// Preserve the final API status, body, and headers when HTTP retries are exhausted.
-	rc.ErrorHandler = retryablehttp.PassthroughErrorHandler
+	rc.ErrorHandler = retryErrorHandler
 	// Retry transient transport failures, rate limits with Retry-After, and HTTP 502/503/504.
 	rc.CheckRetry = RetryPolicy
 

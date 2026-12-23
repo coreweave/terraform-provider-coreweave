@@ -123,6 +123,17 @@ func RetryPolicy(ctx context.Context, resp *http.Response, err error) (bool, err
 		return false, err
 	}
 
+	// Stop before retryablehttp drains the response if the server's delay cannot fit.
+	// Returning the response lets callers retain the API status and structured details.
+	if err == nil && resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
+		if deadline, ok := ctx.Deadline(); ok {
+			now := time.Now()
+			if delay, valid := retryAfterDelay(resp.Header.Get(retryAfterHeader), now); valid && delay >= deadline.Sub(now) {
+				return false, nil
+			}
+		}
+	}
+
 	return baseRetryPolicy(resp, err)
 }
 
@@ -161,4 +172,16 @@ func retryBackoff(minWait, maxWait time.Duration, attempt int, resp *http.Respon
 	}
 	//nolint:gosec // Retry jitter does not require cryptographic randomness.
 	return delay - time.Duration(rand.Int64N(int64(delay/2)+1))
+}
+
+// retryErrorHandler preserves exhausted API responses but closes bodies that an
+// http.Client would otherwise discard when the transport also returns an error.
+func retryErrorHandler(resp *http.Response, err error, _ int) (*http.Response, error) {
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, err
+	}
+	return resp, nil
 }

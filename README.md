@@ -106,8 +106,10 @@ CoreWeave API requests retry transient transport failures and HTTP 502, 503, and
 504 responses up to ten times. HTTP 429 responses retry only when a valid
 `Retry-After` header indicates a temporary rate limit; quota exhaustion without
 that hint is returned immediately. Other API errors, including HTTP 500, are
-returned immediately. Retries use exponential backoff with jitter capped at five
-seconds, or the server's `Retry-After` delay when present, even when it is longer.
+returned immediately. For HTTP 429 and 503, a valid `Retry-After` sets the delay
+even if it exceeds five seconds. Otherwise, retries use exponential backoff
+with jitter capped at five seconds. If the server's delay matches or exceeds the
+remaining operation deadline, the API error is returned immediately.
 Cancellation and expired operation deadlines stop retries. When attempts are
 exhausted, the final API status and error details are preserved.
 

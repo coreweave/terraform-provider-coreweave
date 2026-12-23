@@ -4,11 +4,20 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	v1 "buf.build/gen/go/coreweave/inference/protocolbuffers/go/coreweave/inference/v1alpha1"
+	"connectrpc.com/connect/v2"
+	"github.com/coreweave/terraform-provider-coreweave/internal/auth"
+	retryablehttp "github.com/hashicorp/go-retryablehttp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -17,6 +26,7 @@ const (
 	testRequestURL           = "https://example.test"
 	testURLErrorGetOperation = "Get"
 	testAPIEndpoint          = "https://api.example.test"
+	testInvalidRetryAfter    = "invalid"
 )
 
 func TestBaseRetryPolicyRejectsWrappedPermanentRequestErrors(t *testing.T) {
@@ -88,7 +98,7 @@ func TestRetryPolicyResponses(t *testing.T) {
 		"rate limited":                {status: http.StatusTooManyRequests, retryAfter: "1", wantRetry: true},
 		"rate limited with HTTP date": {status: http.StatusTooManyRequests, retryAfter: time.Now().Add(time.Minute).UTC().Format(http.TimeFormat), wantRetry: true},
 		"quota exhausted":             {status: http.StatusTooManyRequests},
-		"invalid rate limit hint":     {status: http.StatusTooManyRequests, retryAfter: "invalid"},
+		"invalid rate limit hint":     {status: http.StatusTooManyRequests, retryAfter: testInvalidRetryAfter},
 		"negative rate limit hint":    {status: http.StatusTooManyRequests, retryAfter: "-1"},
 		"internal error":              {status: http.StatusInternalServerError},
 		"bad gateway":                 {status: http.StatusBadGateway, wantRetry: true},
@@ -201,5 +211,181 @@ func TestRetryBackoff(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestClientCancelsRetryWait(t *testing.T) {
+	t.Parallel()
+	var attempts atomic.Int32
+	waiting := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		attempts.Add(1)
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, server.URL, time.Second, auth.NewStaticTokenSource("test-token"), "test-user-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rc := client.httpClient.Transport.(*retryablehttp.RoundTripper).Client
+	backoff := rc.Backoff
+	rc.Backoff = func(minWait, maxWait time.Duration, attempt int, resp *http.Response) time.Duration {
+		delay := backoff(minWait, maxWait, attempt, resp)
+		waiting <- struct{}{}
+		return delay
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { _, err := client.Inference.CreateDeployment(ctx, &v1.CreateDeploymentRequest{}); done <- err }()
+	select {
+	case <-waiting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("client did not calculate retry backoff")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		var apiErr *connect.Error
+		if !errors.Is(err, context.Canceled) && (!errors.As(err, &apiErr) || apiErr.Code() != connect.CodeCanceled) {
+			t.Fatalf("cancellation lost: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("cancel did not interrupt retry wait")
+	}
+	if attempts.Load() != 1 {
+		t.Fatalf("canceled operation attempted %d requests", attempts.Load())
+	}
+}
+
+func TestRetryPolicyDeadlineBudget(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		status    int
+		hint      string
+		wantRetry bool
+	}{
+		"429 matches deadline": {status: http.StatusTooManyRequests, hint: "10"},
+		"429 exceeds deadline": {status: http.StatusTooManyRequests, hint: "60"},
+		"503 matches deadline": {status: http.StatusServiceUnavailable, hint: "10"},
+		"503 exceeds deadline": {status: http.StatusServiceUnavailable, hint: "60"},
+		"429 fits deadline":    {status: http.StatusTooManyRequests, hint: "9", wantRetry: true},
+		"503 fits deadline":    {status: http.StatusServiceUnavailable, hint: "9", wantRetry: true},
+		"502 ignores hint":     {status: http.StatusBadGateway, hint: "60", wantRetry: true},
+		"504 ignores hint":     {status: http.StatusGatewayTimeout, hint: "60", wantRetry: true},
+		"503 invalid hint":     {status: http.StatusServiceUnavailable, hint: testInvalidRetryAfter, wantRetry: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+				defer cancel()
+				resp := &http.Response{StatusCode: tc.status, Header: http.Header{retryAfterHeader: []string{tc.hint}}}
+				retry, err := RetryPolicy(ctx, resp, nil)
+				if retry != tc.wantRetry || err != nil {
+					t.Fatalf("RetryPolicy() = (%t, %v), want (%t, nil)", retry, err, tc.wantRetry)
+				}
+			})
+		})
+	}
+}
+
+type retryTrackedBody struct {
+	io.ReadCloser
+	closed bool
+}
+
+func (b *retryTrackedBody) Close() error {
+	b.closed = true
+	return b.ReadCloser.Close()
+}
+
+func TestRetryErrorHandler(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		err        error
+		noResponse bool
+		noBody     bool
+	}{
+		"preserve exhausted API response": {},
+		"close body on cancellation":      {err: context.Canceled},
+		"close body on deadline":          {err: context.DeadlineExceeded},
+		"error without response":          {err: context.Canceled, noResponse: true},
+		"error without body":              {err: context.Canceled, noBody: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			body := &retryTrackedBody{ReadCloser: io.NopCloser(strings.NewReader("API error details"))}
+			resp := &http.Response{StatusCode: http.StatusTooManyRequests, Body: body}
+			if tc.noBody {
+				resp.Body = nil
+			}
+			if tc.noResponse {
+				resp = nil
+			}
+			got, err := retryErrorHandler(resp, tc.err, 11)
+			if !errors.Is(err, tc.err) {
+				t.Fatalf("error = %v, want %v", err, tc.err)
+			}
+			if tc.err != nil {
+				if got != nil {
+					t.Fatal("returned a response alongside an error")
+				}
+				if !tc.noResponse && !tc.noBody && !body.closed {
+					t.Fatal("response body was not closed")
+				}
+				return
+			}
+			if got != resp || body.closed {
+				t.Fatal("exhausted API response was discarded or closed")
+			}
+			data, readErr := io.ReadAll(got.Body)
+			if readErr != nil || string(data) != "API error details" {
+				t.Fatalf("body = %q, error = %v", data, readErr)
+			}
+			_ = got.Body.Close()
+		})
+	}
+}
+
+func TestClientClosesResponseOnPolicyError(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(server.URL, server.URL, time.Second, auth.NewStaticTokenSource("test-token"), "test-user-agent")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	rc := client.httpClient.Transport.(*retryablehttp.RoundTripper).Client
+	policy := rc.CheckRetry
+	var body *retryTrackedBody
+	rc.CheckRetry = func(ctx context.Context, resp *http.Response, err error) (bool, error) {
+		if resp != nil {
+			body = &retryTrackedBody{ReadCloser: resp.Body}
+			resp.Body = body
+			// Reproduce cancellation after headers arrive but before policy evaluation.
+			cancel()
+		}
+		return policy(ctx, resp, err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := client.httpClient.Do(req)
+	if resp != nil {
+		_ = resp.Body.Close()
+		t.Fatal("returned a response alongside a policy error")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
+	}
+	if body == nil || !body.closed {
+		t.Fatal("response body was not closed on the policy error path")
 	}
 }

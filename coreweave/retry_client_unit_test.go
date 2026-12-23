@@ -34,8 +34,11 @@ func TestDeploymentWriteRetries(t *testing.T) {
 		attempts int
 		wantCode connect.Code
 		optOut   bool
+		deadline time.Duration
 	}{
 		"temporary rate limit":         {status: http.StatusTooManyRequests, hint: "0", failures: 1, attempts: 2},
+		"rate limit exceeds deadline":  {status: http.StatusTooManyRequests, hint: "60", failures: 1, attempts: 1, wantCode: connect.CodeResourceExhausted, deadline: 5 * time.Second},
+		"unavailable exceeds deadline": {status: http.StatusServiceUnavailable, hint: "60", failures: 1, attempts: 1, wantCode: connect.CodeUnavailable, deadline: 5 * time.Second},
 		"quota exhaustion":             {status: http.StatusTooManyRequests, failures: 1, attempts: 1, wantCode: connect.CodeResourceExhausted},
 		"internal API failure":         {status: http.StatusInternalServerError, failures: 1, attempts: 1, wantCode: connect.CodeInternal},
 		"bad gateway":                  {status: http.StatusBadGateway, failures: 1, attempts: 2},
@@ -105,6 +108,11 @@ func TestDeploymentWriteRetries(t *testing.T) {
 				t.Fatal(err)
 			}
 			ctx, callInfo := connect.NewClientContext(t.Context())
+			if tc.deadline != 0 {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, tc.deadline)
+				defer cancel()
+			}
 			if tc.optOut {
 				ctx = coreweave.WithoutRetries(ctx)
 			}
@@ -140,45 +148,6 @@ func TestDeploymentWriteRetries(t *testing.T) {
 				t.Fatalf("error detail changed: %v", value)
 			}
 		})
-	}
-}
-
-func TestClientCancelsRetryWait(t *testing.T) {
-	t.Parallel()
-	var attempts atomic.Int32
-	waiting := make(chan struct{}, 1)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		attempts.Add(1)
-		w.Header().Set("Retry-After", "60")
-		w.WriteHeader(http.StatusTooManyRequests)
-		waiting <- struct{}{}
-	}))
-	t.Cleanup(server.Close)
-	client, err := coreweave.NewClient(server.URL, server.URL, time.Second, accessTokenSourceFunc(func(context.Context) (string, error) { return retryTestToken, nil }), "test-user-agent")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	done := make(chan error, 1)
-	go func() { _, err := client.Inference.CreateDeployment(ctx, &v1.CreateDeploymentRequest{}); done <- err }()
-	select {
-	case <-waiting:
-	case <-time.After(5 * time.Second):
-		t.Fatal("request did not reach server")
-	}
-	cancel()
-	select {
-	case err := <-done:
-		var apiErr *connect.Error
-		if !errors.Is(err, context.Canceled) && (!errors.As(err, &apiErr) || apiErr.Code() != connect.CodeCanceled) {
-			t.Fatalf("cancellation lost: %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancel did not interrupt retry wait")
-	}
-	if attempts.Load() != 1 {
-		t.Fatalf("canceled operation attempted %d requests", attempts.Load())
 	}
 }
 
