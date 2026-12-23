@@ -275,12 +275,30 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 					return nil
 				},
 			),
-			// An action changed outside Terraform is drift. The unchanged
-			// configuration plans an update, and applying it writes the
-			// configured policy back.
+			{
+				// An action changed outside Terraform is drift. Refresh
+				// alone stores the remote policy in state as it is and
+				// writes nothing, so the plan that follows isn't empty.
+				PreConfig: func() {
+					steps.begin()
+					fake.setBucketPolicy(t, bucketPolicyTestBucket, bucketPolicyTestDriftedPolicy)
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(bucketPolicyTestResource, "policy", bucketPolicyTestDriftedPolicy),
+					func(_ *terraform.State) error {
+						if got := len(requestStatuses(steps.requests(), bucketPolicyTestBucket, opPutBucketPolicy)); got != 0 {
+							return fmt.Errorf("PutBucketPolicy requests during refresh = %d, want 0", got)
+						}
+						return nil
+					},
+				),
+			},
+			// The unchanged configuration then plans an update, and
+			// applying it writes the configured policy back.
 			policyStep("correct a remotely changed action",
-				expectActions(plancheck.ResourceActionUpdate, plancheck.ResourceActionNoop),
-				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, bucketPolicyTestDriftedPolicy) },
+				expectActions(plancheck.ResourceActionUpdate, plancheck.ResourceActionNoop), nil,
 				checkStepRequests(bucketPolicyTestPolicy, 1),
 			),
 			{

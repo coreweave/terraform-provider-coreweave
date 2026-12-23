@@ -279,8 +279,13 @@ func TestFakeObjectStorageRecordsErrorCodes(t *testing.T) {
 			t.Errorf("%s %s response %q doesn't contain %s", test.method, test.path, body, sent)
 		}
 
-		// requests()[0] is the CreateBucket above.
-		if got := fake.requests()[i+1]; got != test.want {
+		// The log holds the CreateBucket above and one entry for each
+		// request sent so far, with this request last.
+		requests := fake.requests()
+		if len(requests) != i+2 {
+			t.Fatalf("logged requests after %s %s = %d, want %d: %+v", test.method, test.path, len(requests), i+2, requests)
+		}
+		if got := requests[i+1]; got != test.want {
 			t.Errorf("logged request for %s %s = %+v, want %+v", test.method, test.path, got, test.want)
 		}
 	}
