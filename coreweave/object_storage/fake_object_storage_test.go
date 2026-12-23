@@ -160,8 +160,9 @@ type fakeS3Request struct {
 	Body      string
 	// Status is the HTTP status the fake returned.
 	Status int
-	// ErrorCode is the S3 error code the fake returned, such as
-	// NoSuchBucket. It is empty when the request succeeded.
+	// ErrorCode is the S3 error code in the response body, such as
+	// NoSuchBucket. It is empty when the request succeeded, and for a
+	// failed HEAD request, whose response has no body to carry a code.
 	ErrorCode string
 }
 
@@ -589,15 +590,15 @@ func writeXML(w http.ResponseWriter, body string) {
 // writeS3Error writes an S3 error response. HEAD responses carry no body, as
 // in S3.
 func writeS3Error(w http.ResponseWriter, r *http.Request, status int, code, message string) {
-	if recorder, ok := w.(*statusRecorder); ok {
-		recorder.errorCode = code
-	}
 	w.Header().Set("x-amz-request-id", "fake-s3-request")
 	if r.Method == http.MethodHead {
 		w.WriteHeader(status)
 		return
 	}
 
+	if recorder, ok := w.(*statusRecorder); ok {
+		recorder.errorCode = code
+	}
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, `<Error><Code>%s</Code><Message>%s</Message><RequestId>fake-s3-request</RequestId></Error>`, code, message)
@@ -606,7 +607,8 @@ func writeS3Error(w http.ResponseWriter, r *http.Request, status int, code, mess
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
-	// errorCode is the S3 error code writeS3Error wrote, if any.
+	// errorCode is the S3 error code writeS3Error wrote in the body, if
+	// any.
 	errorCode string
 }
 
