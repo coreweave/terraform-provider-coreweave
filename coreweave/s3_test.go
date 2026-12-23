@@ -31,6 +31,7 @@ import (
 	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/coreweave/terraform-provider-coreweave/internal/auth"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const (
@@ -42,7 +43,7 @@ const (
 
 type s3CWObjectClientStub struct {
 	cwobjectv1connect.CWObjectClient
-	t *testing.T
+	sessionToken string
 }
 
 func isolateAWSEnvironment(t *testing.T) {
@@ -82,19 +83,13 @@ func testCACertificatePEM(t *testing.T) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
-func (s *s3CWObjectClientStub) CreateAccessKeyFromJWT(
-	_ context.Context,
-	req *cwobjectv1.CreateAccessKeyFromJWTRequest,
-) (*cwobjectv1.CreateAccessKeyFromJWTResponse, error) {
-	s.t.Helper()
-
-	if got, want := req.GetDurationSeconds().GetValue(), uint32(900); got != want {
-		s.t.Fatalf("access key lifetime = %d seconds, want %d", got, want)
-	}
-
-	return &cwobjectv1.CreateAccessKeyFromJWTResponse{
-		AccessKeyId: testS3AccessKey,
-		SecretKey:   testS3SecretKey,
+func (s *s3CWObjectClientStub) CreateAccessKeyFromApiToken( //nolint:staticcheck // ST1003: Match the generated CWObjectClient method.
+	context.Context, *cwobjectv1.CreateAccessKeyFromApiTokenRequest,
+) (*cwobjectv1.CreateAccessKeyFromApiTokenResponse, error) {
+	return &cwobjectv1.CreateAccessKeyFromApiTokenResponse{
+		AccessKeyId:     testS3AccessKey,
+		SecretAccessKey: testS3SecretKey,
+		Token:           wrapperspb.String(s.sessionToken),
 	}, nil
 }
 
@@ -117,7 +112,7 @@ func TestCreateS3Client_DefaultAWSConfiguration(t *testing.T) {
 	t.Setenv("AWS_DEFAULTS_MODE", "standard")
 
 	client := &Client{
-		CWObjectClient: &s3CWObjectClientStub{t: t},
+		CWObjectClient: &s3CWObjectClientStub{},
 		s3Endpoint:     testS3Endpoint,
 	}
 
@@ -128,17 +123,18 @@ func TestCreateS3Client_DefaultAWSConfiguration(t *testing.T) {
 	if s3Client == nil {
 		t.Fatal("create S3 client returned nil client")
 	}
-	if keyInfo.GetAccessKeyId() != testS3AccessKey || keyInfo.GetSecretKey() != testS3SecretKey {
+	if keyInfo.GetAccessKeyId() != testS3AccessKey || keyInfo.GetSecretAccessKey() != testS3SecretKey {
 		t.Fatalf("issued credentials = (%q, %q), want (%q, %q)",
-			keyInfo.GetAccessKeyId(), keyInfo.GetSecretKey(), testS3AccessKey, testS3SecretKey)
+			keyInfo.GetAccessKeyId(), keyInfo.GetSecretAccessKey(), testS3AccessKey, testS3SecretKey)
 	}
 }
 
 func TestCreateS3Client_IgnoresAWSConfiguration(t *testing.T) {
 	const (
-		endpoint = testS3Endpoint
-		zone     = "US-TEST-01A"
-		profile  = "coreweave-s3-test"
+		endpoint     = testS3Endpoint
+		zone         = "US-TEST-01A"
+		profile      = "coreweave-s3-test"
+		sessionToken = "test-session-token"
 	)
 
 	tempDir := t.TempDir()
@@ -212,7 +208,7 @@ endpoint_url = https://wrong.example.test
 			t.Setenv("AWS_DEFAULTS_MODE", "standard")
 
 			client := &Client{
-				CWObjectClient: &s3CWObjectClientStub{t: t},
+				CWObjectClient: &s3CWObjectClientStub{sessionToken: sessionToken},
 				s3Endpoint:     endpoint,
 			}
 
@@ -223,9 +219,9 @@ endpoint_url = https://wrong.example.test
 			if s3Client == nil {
 				t.Fatal("create S3 client returned nil client")
 			}
-			if keyInfo.GetAccessKeyId() != testS3AccessKey || keyInfo.GetSecretKey() != testS3SecretKey {
+			if keyInfo.GetAccessKeyId() != testS3AccessKey || keyInfo.GetSecretAccessKey() != testS3SecretKey {
 				t.Fatalf("issued credentials = (%q, %q), want (%q, %q)",
-					keyInfo.GetAccessKeyId(), keyInfo.GetSecretKey(), testS3AccessKey, testS3SecretKey)
+					keyInfo.GetAccessKeyId(), keyInfo.GetSecretAccessKey(), testS3AccessKey, testS3SecretKey)
 			}
 
 			options := s3Client.Options()
@@ -292,6 +288,9 @@ endpoint_url = https://wrong.example.test
 			if err != nil {
 				t.Fatalf("retrieve credentials: %v", err)
 			}
+			if credentials.SessionToken != sessionToken {
+				t.Error("S3 client did not use the issued session token")
+			}
 			if credentials.AccessKeyID != testS3AccessKey || credentials.SecretAccessKey != testS3SecretKey {
 				t.Errorf("client credentials = (%q, %q), want (%q, %q)",
 					credentials.AccessKeyID, credentials.SecretAccessKey, testS3AccessKey, testS3SecretKey)
@@ -325,7 +324,7 @@ func TestCreateS3Client_UsesOneBoundedRetryLayer(t *testing.T) {
 
 	transport := &countingRoundTripper{}
 	client := &Client{
-		CWObjectClient:   &s3CWObjectClientStub{t: t},
+		CWObjectClient:   &s3CWObjectClientStub{},
 		s3Endpoint:       testS3Endpoint,
 		s3AttemptTimeout: 7 * time.Second,
 		s3HTTPTransport:  transport,
@@ -368,14 +367,14 @@ type principalS3CWObjectClientStub struct {
 	calls       atomic.Int32
 }
 
-func (s *principalS3CWObjectClientStub) CreateAccessKeyFromJWT(
-	context.Context, *cwobjectv1.CreateAccessKeyFromJWTRequest,
-) (*cwobjectv1.CreateAccessKeyFromJWTResponse, error) {
+func (s *principalS3CWObjectClientStub) CreateAccessKeyFromApiToken( //nolint:staticcheck // ST1003: Match the generated CWObjectClient method.
+	context.Context, *cwobjectv1.CreateAccessKeyFromApiTokenRequest,
+) (*cwobjectv1.CreateAccessKeyFromApiTokenResponse, error) {
 	s.calls.Add(1)
-	return &cwobjectv1.CreateAccessKeyFromJWTResponse{
-		AccessKeyId: s.accessKeyID,
-		SecretKey:   "secret-" + s.accessKeyID,
-		Expiry:      timestamppb.New(time.Now().Add(15 * time.Minute)),
+	return &cwobjectv1.CreateAccessKeyFromApiTokenResponse{
+		AccessKeyId:     s.accessKeyID,
+		SecretAccessKey: "secret-" + s.accessKeyID,
+		Expiration:      timestamppb.New(time.Now().Add(30 * time.Minute)),
 	}, nil
 }
 
@@ -501,20 +500,20 @@ type cancelAwareS3CWObjectClientStub struct {
 	calls   atomic.Int32
 }
 
-func (s *cancelAwareS3CWObjectClientStub) CreateAccessKeyFromJWT(
+func (s *cancelAwareS3CWObjectClientStub) CreateAccessKeyFromApiToken( //nolint:staticcheck // ST1003: Match the generated CWObjectClient method.
 	ctx context.Context,
-	_ *cwobjectv1.CreateAccessKeyFromJWTRequest,
-) (*cwobjectv1.CreateAccessKeyFromJWTResponse, error) {
+	_ *cwobjectv1.CreateAccessKeyFromApiTokenRequest,
+) (*cwobjectv1.CreateAccessKeyFromApiTokenResponse, error) {
 	s.calls.Add(1)
 	s.once.Do(func() { close(s.started) })
 	select {
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-s.release:
-		return &cwobjectv1.CreateAccessKeyFromJWTResponse{
-			AccessKeyId: testS3AccessKey,
-			SecretKey:   testS3SecretKey,
-			Expiry:      timestamppb.New(time.Now().Add(15 * time.Minute)),
+		return &cwobjectv1.CreateAccessKeyFromApiTokenResponse{
+			AccessKeyId:     testS3AccessKey,
+			SecretAccessKey: testS3SecretKey,
+			Expiration:      timestamppb.New(time.Now().Add(30 * time.Minute)),
 		}, nil
 	}
 }
@@ -533,9 +532,9 @@ func (successfulListBucketsRoundTripper) RoundTrip(request *http.Request) (*http
 	}, nil
 }
 
-func (s *blockingS3CWObjectClientStub) CreateAccessKeyFromJWT(
-	context.Context, *cwobjectv1.CreateAccessKeyFromJWTRequest,
-) (*cwobjectv1.CreateAccessKeyFromJWTResponse, error) {
+func (s *blockingS3CWObjectClientStub) CreateAccessKeyFromApiToken( //nolint:staticcheck // ST1003: Match the generated CWObjectClient method.
+	context.Context, *cwobjectv1.CreateAccessKeyFromApiTokenRequest,
+) (*cwobjectv1.CreateAccessKeyFromApiTokenResponse, error) {
 	s.calls.Add(1)
 	s.once.Do(func() { close(s.started) })
 	<-s.release
@@ -586,7 +585,7 @@ func TestS3ClientWaitersShareRefreshFailure(t *testing.T) {
 	case <-time.After(25 * time.Millisecond):
 	}
 	if got := stub.calls.Load(); got != 1 {
-		t.Fatalf("CreateAccessKeyFromJWT calls before release = %d, want 1", got)
+		t.Fatalf("CreateAccessKeyFromApiToken calls before release = %d, want 1", got)
 	}
 
 	close(stub.release)
@@ -604,7 +603,7 @@ func TestS3ClientWaitersShareRefreshFailure(t *testing.T) {
 		}
 	}
 	if got := stub.calls.Load(); got != 1 {
-		t.Fatalf("CreateAccessKeyFromJWT calls = %d, want 1", got)
+		t.Fatalf("CreateAccessKeyFromApiToken calls = %d, want 1", got)
 	}
 }
 
@@ -671,7 +670,7 @@ func TestS3ClientCanceledLeaderDoesNotFailHealthyWaiter(t *testing.T) {
 		t.Fatal("healthy waiter did not receive completed refresh")
 	}
 	if got := stub.calls.Load(); got != 1 {
-		t.Fatalf("CreateAccessKeyFromJWT calls = %d, want one shared refresh", got)
+		t.Fatalf("CreateAccessKeyFromApiToken calls = %d, want one shared refresh", got)
 	}
 }
 
@@ -683,8 +682,8 @@ func TestS3ClientServesUnexpiredClientDuringRefresh(t *testing.T) {
 	cachedClient := s3.New(s3.Options{Region: "US-TEST-01A"})
 	sharedS3ClientCache.mu.Lock()
 	sharedS3ClientCache.client = cachedClient
-	sharedS3ClientCache.accessKeyInfo = &cwobjectv1.CreateAccessKeyFromJWTResponse{
-		Expiry: timestamppb.New(now.Add(time.Minute)),
+	sharedS3ClientCache.accessKeyInfo = &cwobjectv1.CreateAccessKeyFromApiTokenResponse{
+		Expiration: timestamppb.New(now.Add(time.Minute)),
 	}
 	sharedS3ClientCache.apiEndpoint = testAPIEndpoint
 	sharedS3ClientCache.endpoint = testS3Endpoint

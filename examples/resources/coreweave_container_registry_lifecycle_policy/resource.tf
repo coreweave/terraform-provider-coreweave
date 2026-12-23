@@ -1,6 +1,6 @@
 resource "coreweave_container_registry_namespace" "images" {
   name          = "example-images"
-  zone          = "US-LAB-01A"
+  zone          = "US-EAST-04A"
   force_destroy = false
 }
 
