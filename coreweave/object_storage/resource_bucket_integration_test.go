@@ -70,16 +70,14 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 		driftedTags = map[string]string{"team": "changed-outside-terraform", "extra": "unmanaged"}
 	)
 
-	// stepStart is how many requests the fake had received when the current
-	// step started. Every step sets it in PreConfig, so a step's checks count
-	// only its own requests.
-	var stepStart int
-	startStep := func() { stepStart = len(fake.requests()) }
+	// steps tracks the requests of the current step. Every step marks its
+	// start in PreConfig, so a step's checks count only its own requests.
+	steps := &fakeS3Steps{fake: fake}
 	// checkStepRequests checks how many requests for each tagging write
 	// operation the current step sent, and the tags the fake stores after it.
 	checkStepRequests := func(wantPuts, wantDeletes int, wantStored map[string]string) resource.TestCheckFunc {
 		return func(_ *terraform.State) error {
-			requests := fake.requests()[stepStart:]
+			requests := steps.requests()
 			if got := len(requestStatuses(requests, bucketLifecycleTestBucket, opPutBucketTagging)); got != wantPuts {
 				return fmt.Errorf("PutBucketTagging requests in this step = %d, want %d", got, wantPuts)
 			}
@@ -102,25 +100,14 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 	// setup, when not nil, runs before the step to change the fake outside
 	// Terraform. checks run after the apply.
 	bucketStep := func(name string, tags map[string]string, planCheck plancheck.PlanCheck, setup func(), checks ...resource.TestCheckFunc) resource.TestStep {
-		step := createBucketTestStep(t.Context(), t, bucketTestStep{
+		return steps.inStep(createBucketTestStep(t.Context(), t, bucketTestStep{
 			TestName:     name,
 			ResourceName: "test",
 			Bucket:       bucketLifecycleModel(tags),
 			ConfigPlanChecks: resource.ConfigPlanChecks{
 				PreApply: []plancheck.PlanCheck{planCheck},
 			},
-		})
-		logStepName := step.PreConfig
-		step.PreConfig = func() {
-			logStepName()
-			startStep()
-			if setup != nil {
-				setup()
-			}
-		}
-		step.Check = resource.ComposeAggregateTestCheckFunc(checks...)
-
-		return step
+		}), setup, checks...)
 	}
 	expectAction := func(action plancheck.ResourceActionType) plancheck.PlanCheck {
 		return plancheck.ExpectResourceAction(bucketLifecycleResource, action)
@@ -153,7 +140,7 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 				func(_ *terraform.State) error {
 					// Refresh read the tags during this step. Create also
 					// reads them, so earlier requests don't count.
-					got := requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opGetBucketTagging)
+					got := requestStatuses(steps.requests(), bucketLifecycleTestBucket, opGetBucketTagging)
 					if len(got) == 0 || got[len(got)-1] != http.StatusOK {
 						return fmt.Errorf("GetBucketTagging statuses during refresh = %v, want a read that returns %d", got, http.StatusOK)
 					}
@@ -177,7 +164,7 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 				// is the result of ImportState followed by Read.
 				// ImportStateVerify also compares it with the state the
 				// earlier steps left.
-				PreConfig:                            startStep,
+				PreConfig:                            steps.begin,
 				ResourceName:                         bucketLifecycleResource,
 				ImportState:                          true,
 				ImportStateId:                        bucketLifecycleTestBucket,
@@ -225,7 +212,7 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 				// refresh. The refresh doesn't create it again, so the plan
 				// that follows still wants to.
 				PreConfig: func() {
-					startStep()
+					steps.begin()
 					fake.deleteBucket(t, bucketLifecycleTestBucket)
 				},
 				RefreshState:       true,
@@ -245,7 +232,7 @@ func TestObjectStorageBucketLifecycle(t *testing.T) {
 			bucketStep("create the bucket again", nil, expectAction(plancheck.ResourceActionCreate), nil,
 				checkStepRequests(0, 0, nil),
 				func(_ *terraform.State) error {
-					if got := len(requestStatuses(fake.requests()[stepStart:], bucketLifecycleTestBucket, opCreateBucket)); got != 1 {
+					if got := len(requestStatuses(steps.requests(), bucketLifecycleTestBucket, opCreateBucket)); got != 1 {
 						return fmt.Errorf("CreateBucket requests in this step = %d, want 1", got)
 					}
 					return nil
