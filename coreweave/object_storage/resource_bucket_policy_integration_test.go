@@ -136,6 +136,9 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 	// steps tracks the requests of the current step, so a step's checks
 	// count only its own requests.
 	steps := &fakeS3Steps{fake: fake}
+	// deniedStepStart is how many requests the fake had received when the
+	// denied-read step started.
+	var deniedStepStart int
 	// checkStepRequests checks the PutBucketPolicy requests the current step
 	// sent, and that the fake stores the wanted policy after it.
 	//
@@ -328,6 +331,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			failedReadStep("report a denied read",
 				`(?s)S3 GetBucketPolicy failed on bucket.*AccessDenied`,
 				func() {
+					deniedStepStart = len(fake.requests())
 					fake.failNext(opGetBucketPolicy, 1, http.StatusForbidden, "AccessDenied", "Access Denied")
 				},
 			),
@@ -336,7 +340,16 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			// left it in state.
 			failedReadStep("report a malformed remote policy",
 				`Failed to normalize S3 Bucket Policy`,
-				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, `{"Version":`) },
+				func() {
+					// The denied step can't run checks, so its requests are
+					// checked here, before this step sends any: the denied
+					// read was its only policy read, with no retry.
+					denied := fake.requests()[deniedStepStart:]
+					if got := requestStatuses(denied, bucketPolicyTestBucket, opGetBucketPolicy); !slices.Equal(got, []int{http.StatusForbidden}) {
+						t.Errorf("GetBucketPolicy statuses in the denied step = %v, want [%d]", got, http.StatusForbidden)
+					}
+					fake.setBucketPolicy(t, bucketPolicyTestBucket, `{"Version":`)
+				},
 			),
 			// The policy is still in state after both failed reads. Once the
 			// remote policy is readable again, Terraform plans no changes
@@ -350,15 +363,6 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 				expectEmptyPlan,
 				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, bucketPolicyTestPolicy) },
 				checkStepRequests(bucketPolicyTestPolicy, 0),
-				func(_ *terraform.State) error {
-					// The denied read reached the provider exactly once.
-					statuses := requestStatuses(fake.requests(), bucketPolicyTestBucket, opGetBucketPolicy)
-					denied := slices.DeleteFunc(statuses, func(status int) bool { return status != http.StatusForbidden })
-					if len(denied) != 1 {
-						return fmt.Errorf("denied GetBucketPolicy requests = %d, want 1", len(denied))
-					}
-					return nil
-				},
 			),
 			// The policy now comes from the policy document data source.
 			// createBucketPolicyTestStep renders the data source and checks
