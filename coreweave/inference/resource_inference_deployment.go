@@ -11,7 +11,6 @@ import (
 
 	inferencev1 "buf.build/gen/go/coreweave/inference/protocolbuffers/go/coreweave/inference/v1alpha1"
 	"github.com/hashicorp/terraform-plugin-framework-validators/int64validator"
-	"github.com/hashicorp/terraform-plugin-framework-validators/listvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/setvalidator"
 	"github.com/hashicorp/terraform-plugin-framework-validators/stringvalidator"
 	"github.com/hashicorp/terraform-plugin-framework/attr"
@@ -72,6 +71,7 @@ var (
 		"type":             types.StringType,
 		"status":           types.StringType,
 		"last_update_time": types.StringType,
+		"zone":             types.StringType,
 		"reason":           types.StringType,
 		"message":          types.StringType,
 	}
@@ -162,6 +162,7 @@ func conditionsListFromStatus(conds []*inferencev1.Condition) (types.List, diag.
 			"type":             types.StringValue(c.GetType()),
 			"status":           types.StringValue(c.GetStatus().String()),
 			"last_update_time": types.StringValue(lastUpdate),
+			"zone":             types.StringValue(c.GetZone()),
 			"reason":           types.StringValue(c.GetReason()),
 			"message":          types.StringValue(c.GetMessage()),
 		})
@@ -202,6 +203,7 @@ type DeploymentModelConfig struct {
 }
 
 type AutoscalingModel struct {
+	Claims          types.List  `tfsdk:"claims"`
 	Min             types.Int64 `tfsdk:"min"`
 	Max             types.Int64 `tfsdk:"max"`
 	Priority        types.Int64 `tfsdk:"priority"`
@@ -220,9 +222,11 @@ type DeploymentHotLoadModel struct {
 }
 
 type PDPoolAutoscalingModel struct {
-	Min         types.Int64 `tfsdk:"min"`
-	Max         types.Int64 `tfsdk:"max"`
-	Concurrency types.Int64 `tfsdk:"concurrency"`
+	CapacityClasses types.List  `tfsdk:"capacity_classes"`
+	Claims          types.List  `tfsdk:"claims"`
+	Min             types.Int64 `tfsdk:"min"`
+	Max             types.Int64 `tfsdk:"max"`
+	Concurrency     types.Int64 `tfsdk:"concurrency"`
 }
 
 type DeploymentPDModel struct {
@@ -231,6 +235,7 @@ type DeploymentPDModel struct {
 }
 
 type ConditionModel struct {
+	Zone           types.String `tfsdk:"zone"`
 	Type           types.String `tfsdk:"type"`
 	Status         types.String `tfsdk:"status"`
 	LastUpdateTime types.String `tfsdk:"last_update_time"`
@@ -241,12 +246,14 @@ type ConditionModel struct {
 // InferenceDeploymentResourceModel is the top-level Terraform state model.
 type InferenceDeploymentResourceModel struct {
 	// Computed
-	ID             types.String `tfsdk:"id"`
-	OrganizationID types.String `tfsdk:"organization_id"`
-	Status         types.String `tfsdk:"status"`
-	CreatedAt      types.String `tfsdk:"created_at"`
-	UpdatedAt      types.String `tfsdk:"updated_at"`
-	Conditions     types.List   `tfsdk:"conditions"`
+	SpecRevision    types.Int64  `tfsdk:"spec_revision"`
+	RolloutRevision types.Int64  `tfsdk:"rollout_revision"`
+	ID              types.String `tfsdk:"id"`
+	OrganizationID  types.String `tfsdk:"organization_id"`
+	Status          types.String `tfsdk:"status"`
+	CreatedAt       types.String `tfsdk:"created_at"`
+	UpdatedAt       types.String `tfsdk:"updated_at"`
+	Conditions      types.List   `tfsdk:"conditions"`
 	// Required / Optional
 	Name        types.String            `tfsdk:"name"`
 	GatewayIds  types.Set               `tfsdk:"gateway_ids"`
@@ -258,6 +265,7 @@ type InferenceDeploymentResourceModel struct {
 	Traffic     *TrafficModel           `tfsdk:"traffic"`
 	HotLoad     *DeploymentHotLoadModel `tfsdk:"hot_load"`
 	PD          *DeploymentPDModel      `tfsdk:"pd"`
+	Egress      *DeploymentEgressModel  `tfsdk:"egress"`
 }
 
 func (r *InferenceDeploymentResource) Metadata(_ context.Context, req resource.MetadataRequest, resp *resource.MetadataResponse) {
@@ -268,6 +276,8 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 	resp.Schema = schema.Schema{
 		MarkdownDescription: "Create and manage [CoreWeave Managed Inference](https://docs.coreweave.com/products/inference) deployments. See the [getting started walkthrough](https://docs.coreweave.com/products/inference/getting-started) for the gateway-to-deployment flow.",
 		Attributes: map[string]schema.Attribute{
+			"spec_revision":    schema.Int64Attribute{Computed: true, MarkdownDescription: "Monotonically increasing revision of the semantic deployment specification."},
+			"rollout_revision": schema.Int64Attribute{Computed: true, MarkdownDescription: "Specification revision of the last customer change that permits a workload rollout; starts at one."},
 			"id": schema.StringAttribute{
 				Computed:            true,
 				MarkdownDescription: "The unique identifier of the deployment.",
@@ -307,6 +317,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 							Computed:            true,
 							MarkdownDescription: "The condition status (`True`, `False`, or `Unknown`).",
 						},
+						"zone": schema.StringAttribute{Computed: true, MarkdownDescription: "Zone associated with this condition; empty for conditions that apply globally."},
 						"last_update_time": schema.StringAttribute{
 							Computed:            true,
 							MarkdownDescription: "RFC3339 timestamp of the last condition transition.",
@@ -454,14 +465,8 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 							int64validator.Between(0, 100),
 						},
 					},
-					"capacity_classes": schema.ListAttribute{
-						ElementType:         types.StringType,
-						Optional:            true,
-						MarkdownDescription: fmt.Sprintf("Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: %s.", coreweave.EnumMarkdownValues(inferencev1.DeploymentAutoscaling_CapacityClass_name, true)),
-						Validators: []validator.List{
-							listvalidator.ValueStringsAre(stringvalidator.OneOf(coreweave.EnumValues(inferencev1.DeploymentAutoscaling_CapacityClass_name, true)...)),
-						},
-					},
+					"claims":           capacityClaimsAttribute(),
+					"capacity_classes": capacityClassesAttribute(),
 					"concurrency": schema.Int64Attribute{
 						Optional:            true,
 						MarkdownDescription: "Concurrency per instance target (≥1). Controls latency vs throughput tradeoffs.",
@@ -471,6 +476,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					},
 				},
 			},
+			"egress": deploymentEgressAttribute(),
 			"pd": schema.SingleNestedAttribute{
 				Optional:            true,
 				MarkdownDescription: "Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place.",
@@ -497,8 +503,10 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					},
 					"prefill_autoscaling": schema.SingleNestedAttribute{
 						Required:            true,
-						MarkdownDescription: "Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. The prefill pool uses the API default capacity classes and does not inherit `autoscaling.capacity_classes`.",
+						MarkdownDescription: "Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. Set capacity classes and claims independently for each pool; omitted prefill settings use API defaults.",
 						Attributes: map[string]schema.Attribute{
+							"capacity_classes": capacityClassesAttribute(),
+							"claims":           capacityClaimsAttribute(),
 							"min": schema.Int64Attribute{
 								Required:            true,
 								MarkdownDescription: "Minimum number of prefill instances. Must be ≥1.",
@@ -887,6 +895,7 @@ type deploymentFields struct {
 	Traffic     *inferencev1.DeploymentTraffic
 	HotLoad     *inferencev1.DeploymentHotLoad
 	PD          *inferencev1.DeploymentPD
+	Egress      *inferencev1.DeploymentEgress
 }
 
 // buildDeploymentFields extracts the fields common to both create and update requests
@@ -963,33 +972,29 @@ func buildDeploymentFields(ctx context.Context, m *InferenceDeploymentResourceMo
 	if !m.Autoscaling.Concurrency.IsNull() && !m.Autoscaling.Concurrency.IsUnknown() {
 		f.Autoscaling.Concurrency = uint32(m.Autoscaling.Concurrency.ValueInt64()) //nolint:gosec
 	}
-	if !m.Autoscaling.CapacityClasses.IsNull() && !m.Autoscaling.CapacityClasses.IsUnknown() {
-		ccs := []string{}
-		diagnostics.Append(m.Autoscaling.CapacityClasses.ElementsAs(ctx, &ccs, false)...)
-		if diagnostics.HasError() {
-			return deploymentFields{}, diagnostics
-		}
-		protoClasses := make([]inferencev1.DeploymentAutoscaling_CapacityClass, 0, len(ccs))
-		for _, cc := range ccs {
-			val, ok := inferencev1.DeploymentAutoscaling_CapacityClass_value[cc]
-			if !ok {
-				diagnostics.AddError("Invalid capacity_classes entry", fmt.Sprintf("Invalid capacity_classes entry: %s. Must be one of: %s.", cc, coreweave.EnumMarkdownValues(inferencev1.DeploymentAutoscaling_CapacityClass_name, true)))
-				return deploymentFields{}, diagnostics
-			}
-			protoClasses = append(protoClasses, inferencev1.DeploymentAutoscaling_CapacityClass(val))
-		}
-		f.Autoscaling.CapacityClasses = protoClasses
+	classes, classDiags := capacityClassesToProto(ctx, m.Autoscaling.CapacityClasses)
+	diagnostics.Append(classDiags...)
+	f.Autoscaling.CapacityClasses = classes
+
+	if !m.Autoscaling.Claims.IsNull() && !m.Autoscaling.Claims.IsUnknown() {
+		diagnostics.Append(m.Autoscaling.Claims.ElementsAs(ctx, &f.Autoscaling.Claims, false)...)
 	}
-	f.PD = pdToProto(m.PD)
+	var egressDiags diag.Diagnostics
+	f.Egress, egressDiags = egressToProto(ctx, m.Egress)
+	diagnostics.Append(egressDiags...)
+	var pdDiags diag.Diagnostics
+	f.PD, pdDiags = pdToProto(ctx, m.PD)
+	diagnostics.Append(pdDiags...)
 	return f, diagnostics
 }
 
-func pdToProto(m *DeploymentPDModel) *inferencev1.DeploymentPD {
+func pdToProto(ctx context.Context, m *DeploymentPDModel) (*inferencev1.DeploymentPD, diag.Diagnostics) {
+	var diagnostics diag.Diagnostics
 	if m == nil {
-		return nil
+		return nil, diagnostics
 	}
 	pool := m.PrefillAutoscaling
-	return &inferencev1.DeploymentPD{
+	result := &inferencev1.DeploymentPD{
 		PrefillResources: &inferencev1.DeploymentResources{
 			InstanceType: m.PrefillResources.InstanceType.ValueString(),
 			GpuCount:     uint32(m.PrefillResources.GpuCount.ValueInt64()), //nolint:gosec
@@ -1002,6 +1007,14 @@ func pdToProto(m *DeploymentPDModel) *inferencev1.DeploymentPD {
 			Concurrency: uint32(pool.Concurrency.ValueInt64()), //nolint:gosec
 		},
 	}
+	classes, classDiags := capacityClassesToProto(ctx, pool.CapacityClasses)
+	diagnostics.Append(classDiags...)
+	result.PrefillAutoscaling.CapacityClasses = classes
+
+	if !pool.Claims.IsNull() && !pool.Claims.IsUnknown() {
+		diagnostics.Append(pool.Claims.ElementsAs(ctx, &result.PrefillAutoscaling.Claims, false)...)
+	}
+	return result, diagnostics
 }
 
 func toCreateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (*inferencev1.CreateDeploymentRequest, diag.Diagnostics) {
@@ -1020,6 +1033,7 @@ func toCreateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (
 		Traffic:     f.Traffic,
 		HotLoad:     f.HotLoad,
 		Pd:          f.PD,
+		Egress:      f.Egress,
 	}, diags
 }
 
@@ -1040,6 +1054,7 @@ func toUpdateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (
 		Traffic:     f.Traffic,
 		HotLoad:     f.HotLoad,
 		Pd:          f.PD,
+		Egress:      f.Egress,
 	}, diags
 }
 
@@ -1089,26 +1104,42 @@ func stringMapFromProtoPreservingNull(current types.Map, values map[string]strin
 	return result, diagnostics
 }
 
-func pdFromProto(pd *inferencev1.DeploymentPD) *DeploymentPDModel {
+func pdFromProto(pd *inferencev1.DeploymentPD, previous *DeploymentPDModel) (*DeploymentPDModel, diag.Diagnostics) {
+	var diagnostics diag.Diagnostics
 	if pd == nil {
-		return nil
+		return nil, diagnostics
 	}
 	as := pd.GetPrefillAutoscaling()
 	concurrency := types.Int64Null()
 	if as.GetConcurrency() != 0 {
 		concurrency = types.Int64Value(int64(as.GetConcurrency()))
 	}
+	currentClaims, currentClasses := types.ListNull(types.StringType), types.ListNull(types.StringType)
+	if previous != nil && previous.PrefillAutoscaling != nil {
+		currentClaims = previous.PrefillAutoscaling.Claims
+		currentClasses = previous.PrefillAutoscaling.CapacityClasses
+	}
+	claims, diags := stringListPreservingNull(currentClaims, as.GetClaims())
+	diagnostics.Append(diags...)
+	var classes []string
+	for _, c := range as.GetCapacityClasses() {
+		classes = append(classes, c.String())
+	}
+	classList, diags := stringListPreservingNull(currentClasses, classes)
+	diagnostics.Append(diags...)
 	return &DeploymentPDModel{
 		PrefillResources: &ResourcesModel{
 			InstanceType: types.StringValue(pd.GetPrefillResources().GetInstanceType()),
 			GpuCount:     types.Int64Value(int64(pd.GetPrefillResources().GetGpuCount())),
 		},
 		PrefillAutoscaling: &PDPoolAutoscalingModel{
-			Min:         types.Int64Value(int64(as.GetMin())),
-			Max:         types.Int64Value(int64(as.GetMax())),
-			Concurrency: concurrency,
+			Min:             types.Int64Value(int64(as.GetMin())),
+			Max:             types.Int64Value(int64(as.GetMax())),
+			Concurrency:     concurrency,
+			Claims:          claims,
+			CapacityClasses: classList,
 		},
-	}
+	}, diagnostics
 }
 
 func setRuntimeFromDeployment(m *RuntimeModel, rt *inferencev1.DeploymentRuntime) (diagnostics diag.Diagnostics) {
@@ -1153,6 +1184,11 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 	m.OrganizationID = types.StringValue(spec.GetOrganizationId())
 	m.Name = types.StringValue(spec.GetName())
 	m.Disabled = types.BoolValue(spec.GetDisabled())
+	m.SpecRevision = types.Int64Value(status.GetSpecRevision())
+	m.RolloutRevision = types.Int64Value(status.GetRolloutRevision())
+	egress, egressDiags := egressFromProto(spec.GetEgress())
+	diagnostics.Append(egressDiags...)
+	m.Egress = egress
 	if h := spec.GetHotLoad(); h != nil {
 		m.HotLoad = &DeploymentHotLoadModel{
 			Bucket: types.StringValue(h.GetBucket()), PathPrefix: types.StringValue(h.GetPathPrefix()),
@@ -1202,6 +1238,9 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 
 	// autoscaling
 	if as := spec.GetAutoscaling(); as != nil {
+		claims, diags := stringListPreservingNull(m.Autoscaling.Claims, as.GetClaims())
+		diagnostics.Append(diags...)
+		m.Autoscaling.Claims = claims
 		m.Autoscaling.Min = types.Int64Value(int64(as.GetMin()))
 		m.Autoscaling.Max = types.Int64Value(int64(as.GetMax()))
 
@@ -1230,7 +1269,9 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 		}
 	}
 
-	m.PD = pdFromProto(spec.GetPd())
+	var pdDiags diag.Diagnostics
+	m.PD, pdDiags = pdFromProto(spec.GetPd(), m.PD)
+	diagnostics.Append(pdDiags...)
 
 	// traffic block is optional; weight is computed from the API when omitted in config.
 	weight := int64(0)

@@ -102,6 +102,7 @@ func (r *InferenceHotLoadResource) Schema(_ context.Context, _ resource.SchemaRe
 			"conditions": schema.ListNestedAttribute{Computed: true, MarkdownDescription: "Detailed operation conditions and error messages.", NestedObject: schema.NestedAttributeObject{Attributes: map[string]schema.Attribute{
 				"type":             schema.StringAttribute{Computed: true, MarkdownDescription: "Condition type."},
 				"status":           schema.StringAttribute{Computed: true, MarkdownDescription: "Condition status."},
+				"zone":             schema.StringAttribute{Computed: true, MarkdownDescription: "Zone associated with this condition; empty for conditions that apply globally."},
 				"last_update_time": schema.StringAttribute{Computed: true, MarkdownDescription: "Last condition update in RFC3339."},
 				"reason":           schema.StringAttribute{Computed: true, MarkdownDescription: "Machine-readable condition reason."},
 				"message":          schema.StringAttribute{Computed: true, MarkdownDescription: "Condition details."},

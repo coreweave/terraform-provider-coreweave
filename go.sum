@@ -16,10 +16,10 @@ buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261216221248-4a09
 buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261216221248-4a0958da489c.1/go.mod h1:H1HNBvmou6eEy6VtBzf70PWpE3HMoZeXIFFUfPMv2gg=
 buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261216221248-4a0958da489c.2 h1:4XoTbANxVUeIt6YfsTWhVhYfrw3/lC4D/ml99yqW1Rk=
 buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261216221248-4a0958da489c.2/go.mod h1:h7rxRyNB2/dzwQyMxNM5MgIzItgg79s65Aryd4aKYeM=
-buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.0.2-20261016211223-a1f4fb425137.1 h1:PltRevEk50najxLiejhHiIwNDgeK+gBZIpbZT4UbWeQ=
-buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.0.2-20261016211223-a1f4fb425137.1/go.mod h1:EwswnjeU6IxiUciu4eNWoVmeDZDr0nTyzjg+22tk2I0=
-buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261016211223-a1f4fb425137.2 h1:OP2fkCBtQd//JcBBbmrJnPeTxy2jpckemOJyVuI6cIo=
-buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261016211223-a1f4fb425137.2/go.mod h1:bs1E8vQPLh2l9lT5qRDvsoLlQaBPPFpb//YBoYfQlCE=
+buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.2.0-20261217173409-85af61f28183.1 h1:4FH9V3I2A/NRTQ7ljV2fpBGa2bBYjT6EL5bDDmA9qVM=
+buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.2.0-20261217173409-85af61f28183.1/go.mod h1:kkmU51lDiTg5ocrnThj0w1CpDcdOU0gDQrb+WaW7D38=
+buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261217173409-85af61f28183.2 h1:0oQ4HxO+5x3LR+ilskdaBUvf4hxuMUo8a9g+Ia9Onx4=
+buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261217173409-85af61f28183.2/go.mod h1:bs1E8vQPLh2l9lT5qRDvsoLlQaBPPFpb//YBoYfQlCE=
 buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.2.0-20261222012419-8bfde9fc0120.1 h1:ZhJVrzc6eZiKvBl5zAFanHba1Ko4SkbV6oWFAqj7SCI=
 buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.2.0-20261222012419-8bfde9fc0120.1/go.mod h1:xmr/kUTTJiv6fjVNKWb5Xo+1AuSIAJfs+VtKl6l3ORc=
 buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261222012419-8bfde9fc0120.2 h1:8Q6Bcr/dtOK2SkLFagby2KmsFaTGFzGhH+5l+7T9c6M=
