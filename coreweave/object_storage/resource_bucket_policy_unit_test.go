@@ -31,7 +31,7 @@ func TestBucketPolicyFailedReadKeepsState(t *testing.T) {
 		{
 			name: "denied read",
 			breakRead: func(_ *testing.T, fake *fakeObjectStorage) {
-				fake.failNext(opGetBucketPolicy, 1, http.StatusForbidden, "AccessDenied", "Access Denied")
+				fake.failNext(opGetBucketPolicy, 1, http.StatusForbidden, "Forbidden", "AccessDenied")
 			},
 			wantStatus: http.StatusForbidden,
 		},

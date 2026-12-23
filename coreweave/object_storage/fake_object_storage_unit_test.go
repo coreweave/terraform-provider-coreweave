@@ -243,3 +243,27 @@ func fakeS3Response(t *testing.T, fake *fakeObjectStorage, method, path, body st
 
 	return response.StatusCode, string(responseBody)
 }
+
+func TestFakeObjectStorageRecordsErrorCodes(t *testing.T) {
+	fake := newFakeObjectStorage(t, "US-EAST-04A")
+	if got := fakeS3Status(t, fake, http.MethodPut, "/demo", ""); got != http.StatusOK {
+		t.Fatalf("CreateBucket status = %d, want %d", got, http.StatusOK)
+	}
+
+	// A missing policy and a missing bucket both answer 404. Only the
+	// recorded error code tells them apart.
+	fakeS3Status(t, fake, http.MethodGet, "/demo?policy", "")
+	fakeS3Status(t, fake, http.MethodGet, "/missing?policy", "")
+	fakeS3Status(t, fake, http.MethodGet, "/demo?location", "")
+
+	requests := fake.requests()
+	for i, want := range []fakeS3Request{
+		{Operation: opGetBucketPolicy, Bucket: "demo", Status: http.StatusNotFound, ErrorCode: "NoSuchBucketPolicy"},
+		{Operation: opGetBucketPolicy, Bucket: "missing", Status: http.StatusNotFound, ErrorCode: "NoSuchBucket"},
+		{Operation: opGetBucketLocation, Bucket: "demo", Status: http.StatusOK},
+	} {
+		if got := requests[i+1]; got != want {
+			t.Errorf("request %d = %+v, want %+v", i+1, got, want)
+		}
+	}
+}

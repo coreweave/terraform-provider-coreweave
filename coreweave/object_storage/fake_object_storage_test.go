@@ -160,6 +160,9 @@ type fakeS3Request struct {
 	Body      string
 	// Status is the HTTP status the fake returned.
 	Status int
+	// ErrorCode is the S3 error code the fake returned, such as
+	// NoSuchBucket. It is empty when the request succeeded.
+	ErrorCode string
 }
 
 type fakeS3Error struct {
@@ -363,7 +366,7 @@ func (f *fakeObjectStorage) serveS3(w http.ResponseWriter, r *http.Request) {
 
 	f.log = append(f.log, request)
 	recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-	defer func() { request.Status = recorder.status }()
+	defer func() { request.Status, request.ErrorCode = recorder.status, recorder.errorCode }()
 
 	if failures := f.failures[request.Operation]; len(failures) > 0 {
 		f.failures[request.Operation] = failures[1:]
@@ -587,6 +590,9 @@ func writeXML(w http.ResponseWriter, body string) {
 // writeS3Error writes an S3 error response. HEAD responses carry no body, as
 // in S3.
 func writeS3Error(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	if recorder, ok := w.(*statusRecorder); ok {
+		recorder.errorCode = code
+	}
 	w.Header().Set("x-amz-request-id", "fake-s3-request")
 	if r.Method == http.MethodHead {
 		w.WriteHeader(status)
@@ -601,6 +607,8 @@ func writeS3Error(w http.ResponseWriter, r *http.Request, status int, code, mess
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	// errorCode is the S3 error code writeS3Error wrote, if any.
+	errorCode string
 }
 
 func (r *statusRecorder) WriteHeader(status int) {

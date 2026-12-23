@@ -187,15 +187,23 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			return nil
 		}
 	}
-	// firstPolicyRead checks the status of the step's first GetBucketPolicy,
-	// which is the read Terraform's refresh sends.
-	firstPolicyRead := func(wantStatus int) resource.TestCheckFunc {
+	// firstPolicyReadFails checks that the step's first GetBucketPolicy,
+	// which is the read Terraform's refresh sends, got a 404 with the wanted
+	// S3 error code. A missing policy and a missing bucket both answer 404,
+	// so only the code tells which of the two the provider handled.
+	firstPolicyReadFails := func(wantCode string) resource.TestCheckFunc {
 		return func(_ *terraform.State) error {
-			got := requestStatuses(steps.requests(), bucketPolicyTestBucket, opGetBucketPolicy)
-			if len(got) == 0 || got[0] != wantStatus {
-				return fmt.Errorf("GetBucketPolicy statuses in this step = %v, want the first to be %d", got, wantStatus)
+			for _, request := range steps.requests() {
+				if request.Bucket != bucketPolicyTestBucket || request.Operation != opGetBucketPolicy {
+					continue
+				}
+				if request.Status != http.StatusNotFound || request.ErrorCode != wantCode {
+					return fmt.Errorf("first GetBucketPolicy in this step returned %d %s, want %d %s",
+						request.Status, request.ErrorCode, http.StatusNotFound, wantCode)
+				}
+				return nil
 			}
-			return nil
+			return fmt.Errorf("this step sent no GetBucketPolicy")
 		}
 	}
 	// policyStep applies the configured policy. createBucketPolicyTestStep
@@ -314,7 +322,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			policyStep("recreate a policy deleted remotely",
 				expectActions(plancheck.ResourceActionCreate, plancheck.ResourceActionNoop),
 				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, "") },
-				firstPolicyRead(http.StatusNotFound),
+				firstPolicyReadFails("NoSuchBucketPolicy"),
 				checkStepRequests(bucketPolicyTestPolicy, 1),
 			),
 			// The bucket is deleted outside Terraform. The policy read gets
@@ -323,16 +331,17 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			policyStep("recreate a policy whose bucket was deleted remotely",
 				expectActions(plancheck.ResourceActionCreate, plancheck.ResourceActionCreate),
 				func() { fake.deleteBucket(t, bucketPolicyTestBucket) },
-				firstPolicyRead(http.StatusNotFound),
+				firstPolicyReadFails("NoSuchBucket"),
 				checkStepRequests(bucketPolicyTestPolicy, 1),
 			),
 			// A denied read doesn't mean the policy is gone. Refresh reports
-			// the error.
+			// the error. CoreWeave Object Storage answers a denied request
+			// with 403, code Forbidden and message AccessDenied.
 			failedReadStep("report a denied read",
 				`(?s)S3 GetBucketPolicy failed on bucket.*AccessDenied`,
 				func() {
 					deniedStepStart = len(fake.requests())
-					fake.failNext(opGetBucketPolicy, 1, http.StatusForbidden, "AccessDenied", "Access Denied")
+					fake.failNext(opGetBucketPolicy, 1, http.StatusForbidden, "Forbidden", "AccessDenied")
 				},
 			),
 			// A remote document that isn't a policy is reported too. This
