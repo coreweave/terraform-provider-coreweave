@@ -36,6 +36,15 @@ func TestBucketPolicyFailedReadKeepsState(t *testing.T) {
 			wantStatus: http.StatusForbidden,
 		},
 		{
+			// Only NoSuchBucketPolicy and NoSuchBucket prove the policy is
+			// gone. Any other 404, such as one from a proxy, does not.
+			name: "unexpected 404",
+			breakRead: func(_ *testing.T, fake *fakeObjectStorage) {
+				fake.failNext(opGetBucketPolicy, 1, http.StatusNotFound, "NotFound", "Not Found")
+			},
+			wantStatus: http.StatusNotFound,
+		},
+		{
 			name: "malformed remote policy",
 			breakRead: func(t *testing.T, fake *fakeObjectStorage) {
 				t.Helper()
