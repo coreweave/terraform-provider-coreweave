@@ -31,7 +31,7 @@ func TestBucketPolicyFailedReadKeepsState(t *testing.T) {
 		{
 			name: "denied read",
 			breakRead: func(_ *testing.T, fake *fakeObjectStorage) {
-				fake.failNext(opGetBucketPolicy, 1, http.StatusForbidden, "Forbidden", "AccessDenied")
+				fake.failNext(opGetBucketPolicy, http.StatusForbidden, "Forbidden", "AccessDenied")
 			},
 			wantStatus: http.StatusForbidden,
 		},
@@ -40,7 +40,7 @@ func TestBucketPolicyFailedReadKeepsState(t *testing.T) {
 			// gone. Any other 404, such as one from a proxy, does not.
 			name: "unexpected 404",
 			breakRead: func(_ *testing.T, fake *fakeObjectStorage) {
-				fake.failNext(opGetBucketPolicy, 1, http.StatusNotFound, "NotFound", "Not Found")
+				fake.failNext(opGetBucketPolicy, http.StatusNotFound, "NotFound", "Not Found")
 			},
 			wantStatus: http.StatusNotFound,
 		},

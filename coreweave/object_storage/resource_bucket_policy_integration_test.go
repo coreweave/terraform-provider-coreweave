@@ -341,7 +341,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 				`(?s)S3 GetBucketPolicy failed on bucket.*AccessDenied`,
 				func() {
 					deniedStepStart = len(fake.requests())
-					fake.failNext(opGetBucketPolicy, 1, http.StatusForbidden, "Forbidden", "AccessDenied")
+					fake.failNext(opGetBucketPolicy, http.StatusForbidden, "Forbidden", "AccessDenied")
 				},
 			),
 			// A remote document that isn't a policy is reported too. This

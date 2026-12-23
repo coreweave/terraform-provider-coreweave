@@ -224,15 +224,14 @@ func (f *fakeObjectStorage) CreateAccessKeyFromJWT(
 	}, nil
 }
 
-// failNext makes the next times requests for operation fail with an S3 error.
-// Failed requests are still recorded and don't change stored state.
-func (f *fakeObjectStorage) failNext(operation string, times int, status int, code, message string) {
+// failNext makes the next request for operation fail with an S3 error. Each
+// further call fails one more request. Failed requests are still recorded and
+// don't change stored state.
+func (f *fakeObjectStorage) failNext(operation string, status int, code, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	for range times {
-		f.failures[operation] = append(f.failures[operation], fakeS3Error{status: status, code: code, message: message})
-	}
+	f.failures[operation] = append(f.failures[operation], fakeS3Error{status: status, code: code, message: message})
 }
 
 // requests returns a copy of every S3 request received so far, in arrival
