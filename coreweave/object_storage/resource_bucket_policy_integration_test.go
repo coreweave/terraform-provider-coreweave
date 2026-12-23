@@ -58,12 +58,13 @@ const (
 		`{"Sid":"allow-read","Effect":"Allow","Principal":{"CW":"*"},"Action":["s3:GetObject","s3:PutObject"],"Resource":["arn:aws:s3:::tf-acc-objs-bucket-policy","arn:aws:s3:::tf-acc-objs-bucket-policy/*"]},` +
 		`{"Sid":"deny-delete","Effect":"Deny","Principal":{"CW":"*"},"Action":["s3:DeleteObject"],"Resource":["arn:aws:s3:::tf-acc-objs-bucket-policy/*"]}]}`
 
-	// bucketPolicyTestDocumentPolicy is the policy that
-	// bucketPolicyTestDocument describes. It is written by hand, so the
-	// test doesn't take the data source's own builder as the expectation.
+	// bucketPolicyTestDocumentPolicy is the JSON the data source emits for
+	// bucketPolicyTestDocument. It is written by hand, so the test doesn't
+	// take the data source's own builder as the expectation. The data
+	// source writes a single-value action or resource as a plain string.
 	bucketPolicyTestDocumentPolicy = `{"Version":"2012-10-17","Statement":[` +
 		`{"Sid":"allow-read","Effect":"Allow","Principal":{"CW":["*"]},"Action":["s3:GetObject","s3:ListBucket"],"Resource":["arn:aws:s3:::tf-acc-objs-bucket-policy","arn:aws:s3:::tf-acc-objs-bucket-policy/*"]},` +
-		`{"Sid":"deny-list-outside-projects","Effect":"Deny","Principal":{"CW":["*"]},"Action":["s3:ListBucket"],"Resource":["arn:aws:s3:::tf-acc-objs-bucket-policy"],"Condition":{"StringNotEquals":{"s3:prefix":["projects"]}}}]}`
+		`{"Sid":"deny-list-outside-projects","Effect":"Deny","Principal":{"CW":["*"]},"Action":"s3:ListBucket","Resource":"arn:aws:s3:::tf-acc-objs-bucket-policy","Condition":{"StringNotEquals":{"s3:prefix":["projects"]}}}]}`
 )
 
 // bucketPolicyTestDocument is a representative input of the
@@ -131,32 +132,38 @@ func mustParseBucketPolicy(t *testing.T, policy string) objectstorage.PolicyDocu
 func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 	fake := newFakeObjectStorage(t, testutil.AcceptanceTestZone)
 	configured := mustParseBucketPolicy(t, bucketPolicyTestPolicy)
-	document := mustParseBucketPolicy(t, bucketPolicyTestDocumentPolicy)
 
 	// steps tracks the requests of the current step, so a step's checks
 	// count only its own requests.
 	steps := &fakeS3Steps{fake: fake}
 	// checkStepRequests checks the PutBucketPolicy requests the current step
 	// sent, and that the fake stores the wanted policy after it.
-	checkStepRequests := func(want objectstorage.PolicyDocument, wantPuts int) resource.TestCheckFunc {
+	//
+	// A write body is compared with want as plain JSON, so a field the
+	// provider adds or drops fails the check even when PolicyDocument
+	// doesn't know the field. The stored policy is compared by meaning,
+	// because a step may have rewritten it as equivalent JSON.
+	checkStepRequests := func(want string, wantPuts int) resource.TestCheckFunc {
 		return func(_ *terraform.State) error {
+			var wantJSON any
+			if err := json.Unmarshal([]byte(want), &wantJSON); err != nil {
+				return fmt.Errorf("wanted policy %q is not JSON: %w", want, err)
+			}
 			puts := 0
 			for _, request := range steps.requests() {
 				if request.Operation != opPutBucketPolicy {
 					continue
 				}
 				puts++
-				// The write addresses the configured bucket and carries the
-				// wanted statements.
 				if request.Bucket != bucketPolicyTestBucket {
 					return fmt.Errorf("PutBucketPolicy addressed bucket %q, want %q", request.Bucket, bucketPolicyTestBucket)
 				}
-				var sent objectstorage.PolicyDocument
-				if err := json.Unmarshal([]byte(request.Body), &sent); err != nil {
-					return fmt.Errorf("PutBucketPolicy body %q is not a policy: %w", request.Body, err)
+				var sentJSON any
+				if err := json.Unmarshal([]byte(request.Body), &sentJSON); err != nil {
+					return fmt.Errorf("PutBucketPolicy body %q is not JSON: %w", request.Body, err)
 				}
-				if !reflect.DeepEqual(sent, want) {
-					return fmt.Errorf("PutBucketPolicy sent %+v, want %+v", sent, want)
+				if !reflect.DeepEqual(sentJSON, wantJSON) {
+					return fmt.Errorf("PutBucketPolicy sent %s, want %s", request.Body, want)
 				}
 			}
 			if puts != wantPuts {
@@ -171,8 +178,8 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			if err := json.Unmarshal([]byte(stored.policy), &remote); err != nil {
 				return fmt.Errorf("stored policy %q is not a policy: %w", stored.policy, err)
 			}
-			if !reflect.DeepEqual(remote, want) {
-				return fmt.Errorf("stored policy = %+v, want %+v", remote, want)
+			if wantPolicy := mustParseBucketPolicy(t, want); !reflect.DeepEqual(remote, wantPolicy) {
+				return fmt.Errorf("stored policy = %+v, want %+v", remote, wantPolicy)
 			}
 			return nil
 		}
@@ -236,7 +243,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 		Steps: []resource.TestStep{
 			policyStep("apply a policy",
 				expectActions(plancheck.ResourceActionCreate, plancheck.ResourceActionCreate), nil,
-				checkStepRequests(configured, 1),
+				checkStepRequests(bucketPolicyTestPolicy, 1),
 			),
 			// The remote policy is rewritten outside Terraform with the same
 			// meaning. Refresh reads it, keeps the configured text in state
@@ -244,7 +251,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			policyStep("equivalent remote JSON",
 				expectEmptyPlan,
 				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, bucketPolicyTestEquivalentPolicy) },
-				checkStepRequests(configured, 0),
+				checkStepRequests(bucketPolicyTestPolicy, 0),
 				func(_ *terraform.State) error {
 					got := requestStatuses(steps.requests(), bucketPolicyTestBucket, opGetBucketPolicy)
 					if len(got) == 0 || got[len(got)-1] != http.StatusOK {
@@ -263,7 +270,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			policyStep("correct a remotely changed action",
 				expectActions(plancheck.ResourceActionUpdate, plancheck.ResourceActionNoop),
 				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, bucketPolicyTestDriftedPolicy) },
-				checkStepRequests(configured, 1),
+				checkStepRequests(bucketPolicyTestPolicy, 1),
 			),
 			{
 				// Import by bucket name. Import knows only the name, so the
@@ -294,7 +301,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 						return fmt.Errorf("imported policy = %+v, want %+v", imported, configured)
 					}
 					// Import only reads.
-					return checkStepRequests(configured, 0)(nil)
+					return checkStepRequests(bucketPolicyTestPolicy, 0)(nil)
 				},
 			},
 			// The policy is deleted outside Terraform. Refresh gets
@@ -305,7 +312,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 				expectActions(plancheck.ResourceActionCreate, plancheck.ResourceActionNoop),
 				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, "") },
 				firstPolicyRead(http.StatusNotFound),
-				checkStepRequests(configured, 1),
+				checkStepRequests(bucketPolicyTestPolicy, 1),
 			),
 			// The bucket is deleted outside Terraform. The policy read gets
 			// NoSuchBucket and the policy drops from state the same way.
@@ -314,7 +321,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 				expectActions(plancheck.ResourceActionCreate, plancheck.ResourceActionCreate),
 				func() { fake.deleteBucket(t, bucketPolicyTestBucket) },
 				firstPolicyRead(http.StatusNotFound),
-				checkStepRequests(configured, 1),
+				checkStepRequests(bucketPolicyTestPolicy, 1),
 			),
 			// A denied read doesn't mean the policy is gone. Refresh reports
 			// the error.
@@ -331,13 +338,18 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 				`Failed to normalize S3 Bucket Policy`,
 				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, `{"Version":`) },
 			),
-			// Both failed reads left the policy in state. Once the remote
-			// policy is readable again, Terraform plans no changes and
-			// doesn't write it again.
+			// The policy is still in state after both failed reads. Once the
+			// remote policy is readable again, Terraform plans no changes
+			// and doesn't write it again.
+			//
+			// Terraform itself keeps the saved state when a read reports an
+			// error, so this step can't tell what state the provider
+			// returned with the error. TestBucketPolicyFailedReadKeepsState
+			// checks that directly.
 			policyStep("keep the policy in state after failed reads",
 				expectEmptyPlan,
 				func() { fake.setBucketPolicy(t, bucketPolicyTestBucket, bucketPolicyTestPolicy) },
-				checkStepRequests(configured, 0),
+				checkStepRequests(bucketPolicyTestPolicy, 0),
 				func(_ *terraform.State) error {
 					// The denied read reached the provider exactly once.
 					statuses := requestStatuses(fake.requests(), bucketPolicyTestBucket, opGetBucketPolicy)
@@ -350,7 +362,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 			),
 			// The policy now comes from the policy document data source.
 			// createBucketPolicyTestStep renders the data source and checks
-			// that state holds its JSON. The write carries the statements
+			// that state holds its JSON. The write carries exactly the JSON
 			// the document describes, and the plan after the apply is empty.
 			steps.inStep(createBucketPolicyTestStep(t.Context(), t, bucketPolicyTestStep{
 				name:         "apply a policy built by the policy document data source",
@@ -362,7 +374,7 @@ func TestObjectStorageBucketPolicyLifecycle(t *testing.T) {
 						plancheck.ExpectResourceAction(bucketPolicyTestResource, plancheck.ResourceActionUpdate),
 					},
 				},
-			}), nil, checkStepRequests(document, 1)),
+			}), nil, checkStepRequests(bucketPolicyTestDocumentPolicy, 1)),
 			// Removing the policy from the configuration destroys it and
 			// leaves the bucket alone.
 			steps.inStep(createBucketTestStep(t.Context(), t, bucketTestStep{
