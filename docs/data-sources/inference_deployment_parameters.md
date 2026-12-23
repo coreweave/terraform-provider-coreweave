@@ -19,8 +19,8 @@ output "gateway_ids" {
   value = data.coreweave_inference_deployment_parameters.deploy_params.gateway_ids
 }
 
-output "instance_types" {
-  value = data.coreweave_inference_deployment_parameters.deploy_params.instance_types
+output "zone_instance_types" {
+  value = data.coreweave_inference_deployment_parameters.deploy_params.zone_instance_types
 }
 
 # Versions that can be used for new deployments.
