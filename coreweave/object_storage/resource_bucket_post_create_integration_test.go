@@ -21,7 +21,7 @@ func TestObjectStoragePostCreateInvalidRegion(t *testing.T) {
 	// A new bucket briefly answers its first child request in each phase with
 	// InvalidRegion while its location propagates.
 	for _, operation := range []string{opPutBucketPolicy, opGetBucketPolicy, opPutBucketVersioning, opGetBucketVersioning} {
-		fake.failNext(operation, 1, http.StatusBadRequest, "InvalidRegion", "Region does not match")
+		fake.failNext(operation, http.StatusBadRequest, "InvalidRegion", "Region does not match")
 	}
 
 	config := fmt.Sprintf(`

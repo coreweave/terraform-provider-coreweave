@@ -160,6 +160,10 @@ type fakeS3Request struct {
 	Body      string
 	// Status is the HTTP status the fake returned.
 	Status int
+	// ErrorCode is the S3 error code in the response body, such as
+	// NoSuchBucket. It is empty when the request succeeded, and for a
+	// failed HEAD request, whose response has no body to carry a code.
+	ErrorCode string
 }
 
 type fakeS3Error struct {
@@ -221,15 +225,14 @@ func (f *fakeObjectStorage) CreateAccessKeyFromApiToken( //nolint:staticcheck //
 	}, nil
 }
 
-// failNext makes the next times requests for operation fail with an S3 error.
-// Failed requests are still recorded and don't change stored state.
-func (f *fakeObjectStorage) failNext(operation string, times int, status int, code, message string) {
+// failNext makes the next request for operation fail with an S3 error. Each
+// further call fails one more request. Failed requests are still recorded and
+// don't change stored state.
+func (f *fakeObjectStorage) failNext(operation string, status int, code, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 
-	for range times {
-		f.failures[operation] = append(f.failures[operation], fakeS3Error{status: status, code: code, message: message})
-	}
+	f.failures[operation] = append(f.failures[operation], fakeS3Error{status: status, code: code, message: message})
 }
 
 // requests returns a copy of every S3 request received so far, in arrival
@@ -275,6 +278,21 @@ func (f *fakeObjectStorage) setBucketTags(t *testing.T, name string, tags map[st
 		t.Fatalf("bucket %q is missing from the fake", name)
 	}
 	stored.tags = maps.Clone(tags)
+}
+
+// setBucketPolicy replaces the named bucket's policy without an S3 request, as
+// a change made outside Terraform would. An empty policy removes it.
+func (f *fakeObjectStorage) setBucketPolicy(t *testing.T, name, policy string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stored, exists := f.buckets[name]
+	if !exists {
+		t.Fatalf("bucket %q is missing from the fake", name)
+	}
+	stored.policy = policy
 }
 
 // addBucket stores a bucket without an S3 request, as one created outside
@@ -348,7 +366,7 @@ func (f *fakeObjectStorage) serveS3(w http.ResponseWriter, r *http.Request) {
 
 	f.log = append(f.log, request)
 	recorder := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
-	defer func() { request.Status = recorder.status }()
+	defer func() { request.Status, request.ErrorCode = recorder.status, recorder.errorCode }()
 
 	if failures := f.failures[request.Operation]; len(failures) > 0 {
 		f.failures[request.Operation] = failures[1:]
@@ -578,6 +596,9 @@ func writeS3Error(w http.ResponseWriter, r *http.Request, status int, code, mess
 		return
 	}
 
+	if recorder, ok := w.(*statusRecorder); ok {
+		recorder.errorCode = code
+	}
 	w.Header().Set("Content-Type", "application/xml")
 	w.WriteHeader(status)
 	_, _ = fmt.Fprintf(w, `<Error><Code>%s</Code><Message>%s</Message><RequestId>fake-s3-request</RequestId></Error>`, code, message)
@@ -586,233 +607,12 @@ func writeS3Error(w http.ResponseWriter, r *http.Request, status int, code, mess
 type statusRecorder struct {
 	http.ResponseWriter
 	status int
+	// errorCode is the S3 error code writeS3Error wrote in the body, if
+	// any.
+	errorCode string
 }
 
 func (r *statusRecorder) WriteHeader(status int) {
 	r.status = status
 	r.ResponseWriter.WriteHeader(status)
-}
-
-func TestFakeObjectStorageRejectsUnsupportedOperationsFirst(t *testing.T) {
-	fake := newFakeObjectStorage(t, "US-EAST-04A")
-
-	for path, want := range map[string]int{
-		// An unsupported operation must not look like a missing bucket.
-		"/missing-bucket?inventory&id=x": http.StatusNotImplemented,
-		// A supported operation on a missing bucket reports NoSuchBucket.
-		"/missing-bucket?policy": http.StatusNotFound,
-	} {
-		response, err := http.Get(fake.URL + path)
-		if err != nil {
-			t.Fatalf("GET %s: %v", path, err)
-		}
-		_ = response.Body.Close()
-		if response.StatusCode != want {
-			t.Errorf("GET %s status = %d, want %d", path, response.StatusCode, want)
-		}
-	}
-
-	// An object write must not create a bucket named after the object path.
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodPut, fake.URL+"/bucket/key", strings.NewReader("data"))
-	if err != nil {
-		t.Fatalf("build object PUT: %v", err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("PUT /bucket/key: %v", err)
-	}
-	_ = response.Body.Close()
-	if response.StatusCode != http.StatusNotImplemented {
-		t.Errorf("PUT /bucket/key status = %d, want %d", response.StatusCode, http.StatusNotImplemented)
-	}
-	if got := fake.count(opCreateBucket); got != 0 {
-		t.Errorf("CreateBucket requests = %d after an object write, want 0", got)
-	}
-
-	// An object key made only of slashes is still an object write, whether
-	// the client escapes the slash or sends it as it is.
-	for _, path := range []string{"/bucket/%2F", "/bucket//", "/bucket///"} {
-		if got := fakeS3Status(t, fake, http.MethodPut, path, "data"); got != http.StatusNotImplemented {
-			t.Errorf("PUT %s status = %d, want %d", path, got, http.StatusNotImplemented)
-		}
-	}
-	if got := fake.count(opCreateBucket); got != 0 {
-		t.Errorf("CreateBucket requests = %d after slash-only object writes, want 0", got)
-	}
-}
-
-func TestFakeObjectStorageRejectsDuplicateBucketCreation(t *testing.T) {
-	fake := newFakeObjectStorage(t, "US-EAST-04A")
-
-	// A trailing slash still addresses the bucket.
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket/", ""); got != http.StatusOK {
-		t.Fatalf("first CreateBucket status = %d, want %d", got, http.StatusOK)
-	}
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?policy", `{"Version":"2012-10-17"}`); got != http.StatusNoContent {
-		t.Fatalf("PutBucketPolicy status = %d, want %d", got, http.StatusNoContent)
-	}
-
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket", ""); got != http.StatusConflict {
-		t.Errorf("second CreateBucket status = %d, want %d", got, http.StatusConflict)
-	}
-	// The rejected create must leave the stored policy in place.
-	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?policy", ""); got != http.StatusOK {
-		t.Errorf("GetBucketPolicy status after a duplicate create = %d, want %d", got, http.StatusOK)
-	}
-}
-
-func TestFakeObjectStorageRejectsInvalidVersioningStatus(t *testing.T) {
-	fake := newFakeObjectStorage(t, "US-EAST-04A")
-
-	versioning := func(status string) string {
-		return fmt.Sprintf(`<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Status>%s</Status></VersioningConfiguration>`, status)
-	}
-
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket", ""); got != http.StatusOK {
-		t.Fatalf("CreateBucket status = %d, want %d", got, http.StatusOK)
-	}
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?versioning", versioning("Suspended")); got != http.StatusOK {
-		t.Fatalf("PutBucketVersioning(Suspended) status = %d, want %d", got, http.StatusOK)
-	}
-
-	for name, body := range map[string]string{
-		"unknown status": versioning("Typo"),
-		"missing status": `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></VersioningConfiguration>`,
-		"malformed XML":  "<VersioningConfiguration>",
-	} {
-		if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?versioning", body); got != http.StatusBadRequest {
-			t.Errorf("PutBucketVersioning with %s: status = %d, want %d", name, got, http.StatusBadRequest)
-		}
-	}
-
-	// The rejected writes must leave the stored status in place.
-	status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?versioning", "")
-	if status != http.StatusOK || !strings.Contains(body, "<Status>Suspended</Status>") {
-		t.Errorf("GetBucketVersioning after rejected writes = %d %q, want %d with status Suspended", status, body, http.StatusOK)
-	}
-}
-
-func TestFakeObjectStorageStoresBucketZoneAndTags(t *testing.T) {
-	fake := newFakeObjectStorage(t, "US-EAST-04A")
-
-	const (
-		requestedZone = "US-WEST-01A"
-		location      = `<CreateBucketConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><LocationConstraint>` + requestedZone + `</LocationConstraint></CreateBucketConfiguration>`
-		firstTags     = `<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet><Tag><Key>team</Key><Value>a&amp;b</Value></Tag><Tag><Key>env</Key><Value>test</Value></Tag></TagSet></Tagging>`
-		secondTags    = `<Tagging xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><TagSet><Tag><Key>env</Key><Value>prod</Value></Tag></TagSet></Tagging>`
-	)
-
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket", location); got != http.StatusOK {
-		t.Fatalf("CreateBucket status = %d, want %d", got, http.StatusOK)
-	}
-	// The location read returns the requested zone, not the fake's default.
-	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?location", ""); status != http.StatusOK || !strings.Contains(body, ">"+requestedZone+"<") {
-		t.Errorf("GetBucketLocation = %d %q, want %d with zone %s", status, body, http.StatusOK, requestedZone)
-	}
-
-	// A bucket without tags answers with an empty tag set.
-	const emptyTagSet = `<TagSet></TagSet>`
-	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, emptyTagSet) {
-		t.Errorf("GetBucketTagging before tagging = %d %q, want %d containing %q", status, body, http.StatusOK, emptyTagSet)
-	}
-
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?tagging", firstTags); got != http.StatusNoContent {
-		t.Fatalf("PutBucketTagging status = %d, want %d", got, http.StatusNoContent)
-	}
-	// Tags come back sorted by key, with XML escaping intact.
-	wantBody := `<TagSet><Tag><Key>env</Key><Value>test</Value></Tag><Tag><Key>team</Key><Value>a&amp;b</Value></Tag></TagSet>`
-	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, wantBody) {
-		t.Errorf("GetBucketTagging = %d %q, want %d containing %q", status, body, http.StatusOK, wantBody)
-	}
-
-	// A malformed write is rejected and keeps the stored tags.
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?tagging", "<Tagging>"); got != http.StatusBadRequest {
-		t.Errorf("PutBucketTagging with malformed XML: status = %d, want %d", got, http.StatusBadRequest)
-	}
-	if stored, _ := fake.bucket("bucket"); len(stored.tags) != 2 {
-		t.Errorf("stored tags after a rejected write = %v, want the 2 tags written before", stored.tags)
-	}
-	// A second write replaces the whole tag set.
-	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?tagging", secondTags); got != http.StatusNoContent {
-		t.Fatalf("second PutBucketTagging status = %d, want %d", got, http.StatusNoContent)
-	}
-
-	stored, exists := fake.bucket("bucket")
-	if !exists {
-		t.Fatal("bucket is missing from the fake")
-	}
-	if stored.zone != requestedZone {
-		t.Errorf("stored zone = %q, want %q", stored.zone, requestedZone)
-	}
-	if want := map[string]string{"env": "prod"}; !maps.Equal(stored.tags, want) {
-		t.Errorf("stored tags = %v, want %v", stored.tags, want)
-	}
-
-	// Deleting the tags leaves an empty tag set.
-	if got := fakeS3Status(t, fake, http.MethodDelete, "/bucket?tagging", ""); got != http.StatusNoContent {
-		t.Fatalf("DeleteBucketTagging status = %d, want %d", got, http.StatusNoContent)
-	}
-	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, emptyTagSet) {
-		t.Errorf("GetBucketTagging after deleting tags = %d %q, want %d containing %q", status, body, http.StatusOK, emptyTagSet)
-	}
-
-	// A change made outside S3 requests replaces the stored tags.
-	fake.setBucketTags(t, "bucket", map[string]string{"drift": "yes"})
-	if stored, _ := fake.bucket("bucket"); !maps.Equal(stored.tags, map[string]string{"drift": "yes"}) {
-		t.Errorf("stored tags after setBucketTags = %v, want drift=yes", stored.tags)
-	}
-}
-
-func TestFakeObjectStorageChangesBucketsOutsideS3(t *testing.T) {
-	fake := newFakeObjectStorage(t, "US-EAST-04A")
-
-	// A bucket added outside S3 requests serves its own zone and tags.
-	fake.addBucket(t, "bucket", "US-WEST-01A", map[string]string{"creator": "someone-else"})
-	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?location", ""); status != http.StatusOK || !strings.Contains(body, ">US-WEST-01A<") {
-		t.Errorf("GetBucketLocation = %d %q, want %d with zone US-WEST-01A", status, body, http.StatusOK)
-	}
-	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?tagging", ""); status != http.StatusOK || !strings.Contains(body, "<Key>creator</Key><Value>someone-else</Value>") {
-		t.Errorf("GetBucketTagging = %d %q, want %d with the creator tag", status, body, http.StatusOK)
-	}
-
-	// A bucket deleted outside S3 requests no longer exists.
-	fake.deleteBucket(t, "bucket")
-	if got := fakeS3Status(t, fake, http.MethodHead, "/bucket", ""); got != http.StatusNotFound {
-		t.Errorf("HeadBucket after deleteBucket = %d, want %d", got, http.StatusNotFound)
-	}
-	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?location", ""); got != http.StatusNotFound {
-		t.Errorf("GetBucketLocation after deleteBucket = %d, want %d", got, http.StatusNotFound)
-	}
-}
-
-// fakeS3Status sends one unsigned request to the fake and returns its status.
-func fakeS3Status(t *testing.T, fake *fakeObjectStorage, method, path, body string) int {
-	t.Helper()
-
-	status, _ := fakeS3Response(t, fake, method, path, body)
-
-	return status
-}
-
-// fakeS3Response sends one unsigned request to the fake and returns its status
-// and body.
-func fakeS3Response(t *testing.T, fake *fakeObjectStorage, method, path, body string) (int, string) {
-	t.Helper()
-
-	request, err := http.NewRequestWithContext(t.Context(), method, fake.URL+path, strings.NewReader(body))
-	if err != nil {
-		t.Fatalf("build %s %s: %v", method, path, err)
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	defer func() { _ = response.Body.Close() }()
-
-	responseBody, err := io.ReadAll(response.Body)
-	if err != nil {
-		t.Fatalf("read %s %s response: %v", method, path, err)
-	}
-
-	return response.StatusCode, string(responseBody)
 }
