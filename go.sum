@@ -20,10 +20,10 @@ buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.2.0-20261217173409-85af
 buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.2.0-20261217173409-85af61f28183.1/go.mod h1:kkmU51lDiTg5ocrnThj0w1CpDcdOU0gDQrb+WaW7D38=
 buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261217173409-85af61f28183.2 h1:0oQ4HxO+5x3LR+ilskdaBUvf4hxuMUo8a9g+Ia9Onx4=
 buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261217173409-85af61f28183.2/go.mod h1:bs1E8vQPLh2l9lT5qRDvsoLlQaBPPFpb//YBoYfQlCE=
-buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.2.0-20261222012419-8bfde9fc0120.1 h1:ZhJVrzc6eZiKvBl5zAFanHba1Ko4SkbV6oWFAqj7SCI=
-buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.2.0-20261222012419-8bfde9fc0120.1/go.mod h1:xmr/kUTTJiv6fjVNKWb5Xo+1AuSIAJfs+VtKl6l3ORc=
-buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261222012419-8bfde9fc0120.2 h1:8Q6Bcr/dtOK2SkLFagby2KmsFaTGFzGhH+5l+7T9c6M=
-buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261222012419-8bfde9fc0120.2/go.mod h1:OXTXzTPtPPYm6dd9QcVhAK0S7DVnW+gHUyL5ffE+K1U=
+buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.2.0-20261223204148-48ba65fc3285.1 h1:OIkI7hPg0VUR33feFDedbrJ1zxpAgLTOi40OQ5tga6k=
+buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.2.0-20261223204148-48ba65fc3285.1/go.mod h1:f2klVnBnq66LGp7l4gyPam6lpcad7lFoziDatYXz0V0=
+buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261223204148-48ba65fc3285.2 h1:j+xR2y+5ZsW/ayD9x7Cb59hzZdMZXovIoSlkl/FxdyU=
+buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261223204148-48ba65fc3285.2/go.mod h1:OXTXzTPtPPYm6dd9QcVhAK0S7DVnW+gHUyL5ffE+K1U=
 buf.build/gen/go/coreweave/sandbox/connectrpc/go/v2 v2.0.1-20261015202918-7074ae5be483.1 h1:dFhLe9TFDY4uh4DKuxnNCw3q60CWS2OWGg4sH4xk+Lc=
 buf.build/gen/go/coreweave/sandbox/connectrpc/go/v2 v2.0.1-20261015202918-7074ae5be483.1/go.mod h1:2x8Y1VWdZlNeum03qs34agSe+IonuRmhXlPneLS9amQ=
 buf.build/gen/go/coreweave/sandbox/protocolbuffers/go v1.36.12-20261015202918-7074ae5be483.2 h1:NCWI5J3WhzEWJ/By5QtR7Uyq63nopSu7tyJznahJuN4=
