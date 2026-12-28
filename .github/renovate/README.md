@@ -1,10 +1,8 @@
 # Renovate operations
 
-Renovate continues to update dependencies daily at 03:00 UTC, after Renovate configuration changes merge to `main`, and through manual dispatch on `main`. The writer uses the existing organization App credentials, with its installation token scoped to `terraform-provider-coreweave`. No new App, environment, secret, or GitHub administrative changes are required.
+[Mend Renovate](https://developer.mend.io/github/coreweave/terraform-provider-coreweave) reads [the repository configuration](../renovate.json5) and opens dependency update PRs. Use the Mend dashboard to review job logs or start a scan.
 
-Configuration PRs run strict, secret-free validation on GitHub-hosted runners. They do not mint an App token or run dependency updates. Manual dispatch on another branch skips both jobs. The writer runs only for main-branch push, schedule, or dispatch events after validation succeeds; it checks out that event's main-branch commit. Active writers are not canceled by a newer run.
-
-Both jobs use the tool versions pinned in the [Renovate workflow](../workflows/renovate.yml). The writer uses normal logs and forwards only `CGO_ENABLED` and the public `GOPROXY` as custom environment variables to artifact commands. Runner-image lookups use a GHCR host rule with the existing job token and `packages: read`. The repository's credential-access policy is unchanged.
+The [GitHub Actions workflow](../workflows/renovate.yml) only validates configuration. It runs on PRs and pushes to `main` that change the configuration, validation files, or workflow. Manual dispatch runs validation on `main` and skips other branches.
 
 ## Local validation
 
