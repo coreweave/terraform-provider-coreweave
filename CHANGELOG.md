@@ -1,5 +1,36 @@
 # Changelog
 
+## [0.32.0](https://github.com/coreweave/terraform-provider-coreweave/compare/v0.31.0...v0.32.0) (2026-12-28)
+
+
+### Features
+
+* **inference:** Align provider with infr-api v1.48.0 ([#606](https://github.com/coreweave/terraform-provider-coreweave/issues/606)) ([51e3fd3](https://github.com/coreweave/terraform-provider-coreweave/commit/51e3fd350ce397d616f9e40ae65146c85a7833ea))
+
+
+### Bug Fixes
+
+* **client:** Retry only transient API failures ([#614](https://github.com/coreweave/terraform-provider-coreweave/issues/614)) ([6e72ef4](https://github.com/coreweave/terraform-provider-coreweave/commit/6e72ef422995920ad42dc0d6a042f9659a516049))
+* **object_storage:** preserve IAM group membership in S3 credentials ([#630](https://github.com/coreweave/terraform-provider-coreweave/issues/630)) ([af4ed51](https://github.com/coreweave/terraform-provider-coreweave/commit/af4ed51d8b621eccd1b93166e8755f24df5cf5a7))
+
+
+### Documentation
+
+* **container_registry:** use a General Access zone in examples (DOCS-4418) ([#627](https://github.com/coreweave/terraform-provider-coreweave/issues/627)) ([801235e](https://github.com/coreweave/terraform-provider-coreweave/commit/801235e2042f237c2b120a2a83eb2b7686179af3))
+* **observability:** fix credentials_version punctuation for HTTPS and S3 (TR-157) ([#628](https://github.com/coreweave/terraform-provider-coreweave/issues/628)) ([73e03a0](https://github.com/coreweave/terraform-provider-coreweave/commit/73e03a0dd08cdfa733b747e1f8ac581fd3c46883))
+
+
+### Dependency Updates
+
+* **cks:** update cks generated clients ([#635](https://github.com/coreweave/terraform-provider-coreweave/issues/635)) ([4baa70c](https://github.com/coreweave/terraform-provider-coreweave/commit/4baa70c0b6a543b17a1de05c0378aae2e394e248))
+* **container_registry:** update container-registry-api generated clients ([#622](https://github.com/coreweave/terraform-provider-coreweave/issues/622)) ([6775218](https://github.com/coreweave/terraform-provider-coreweave/commit/67752182a8535440ee254c8bda8ce10a9fa60527))
+* **networking:** update networking generated clients ([#625](https://github.com/coreweave/terraform-provider-coreweave/issues/625)) ([a2c617b](https://github.com/coreweave/terraform-provider-coreweave/commit/a2c617ba6099ee3ddc7ad6d18baf96f7de5d6cf1))
+* **networking:** update networking generated clients ([#638](https://github.com/coreweave/terraform-provider-coreweave/issues/638)) ([eee300d](https://github.com/coreweave/terraform-provider-coreweave/commit/eee300ddef374fe5b45fe44ddff78ac1cf7ce5fa))
+* **object_storage:** update cwobject generated clients ([#640](https://github.com/coreweave/terraform-provider-coreweave/issues/640)) ([39ebbc2](https://github.com/coreweave/terraform-provider-coreweave/commit/39ebbc2a3116b11cb3c1eb23e82d274155930765))
+* update aws sdk ([#636](https://github.com/coreweave/terraform-provider-coreweave/issues/636)) ([cf12e3b](https://github.com/coreweave/terraform-provider-coreweave/commit/cf12e3b14f4bfc03d59f5e90be2c3b753f695434))
+* update go dependencies ([#634](https://github.com/coreweave/terraform-provider-coreweave/issues/634)) ([2b858d7](https://github.com/coreweave/terraform-provider-coreweave/commit/2b858d76726024c0d1971f9e5e5b1f48e5924a2c))
+* update module github.com/zclconf/go-cty ( v1.20.0 → v1.20.1 ) ([#633](https://github.com/coreweave/terraform-provider-coreweave/issues/633)) ([7c8cced](https://github.com/coreweave/terraform-provider-coreweave/commit/7c8cced1f91f8c99ac58df5bf276a6e0eb2cecf1))
+
 ## [0.31.0](https://github.com/coreweave/terraform-provider-coreweave/compare/v0.30.0...v0.31.0) (2026-12-18)
 
 
