@@ -1,9 +1,9 @@
 buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2 h1:9T4vYNf3ELQigBJinwuONI93AksdDBEA2PxnsjbDCOU=
 buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2/go.mod h1:TCt1lluMFnctISJXvkIQ4x3ABrPuUKCWKyjKdkJNBpw=
-buf.build/gen/go/coreweave/cks/connectrpc/go/v2 v2.2.0-20261125192035-7a44a947416e.1 h1:tGZvHcggbxwy6cNI1n6vqonMfyXL8uV/bRljmaH5CAs=
-buf.build/gen/go/coreweave/cks/connectrpc/go/v2 v2.2.0-20261125192035-7a44a947416e.1/go.mod h1:jXVrjnPPJfQC4BecpvuAUSVqmM/eY+BFVAOJ8QaEKKE=
-buf.build/gen/go/coreweave/cks/protocolbuffers/go v1.36.12-20261125192035-7a44a947416e.2 h1:zatZYJ0ueNcZYmL56nUiY15lawFxot49Ftjf2hmXXS8=
-buf.build/gen/go/coreweave/cks/protocolbuffers/go v1.36.12-20261125192035-7a44a947416e.2/go.mod h1:hIvFyxTEIyS6Q8d0PAM0gD99gliZaWPYVGBA32kCdQY=
+buf.build/gen/go/coreweave/cks/connectrpc/go/v2 v2.2.0-20261222213748-dc3ab9eda140.1 h1:nqdiXvegUrtVWMNFmltnaPa1EdNblz1XsF7irik2irk=
+buf.build/gen/go/coreweave/cks/connectrpc/go/v2 v2.2.0-20261222213748-dc3ab9eda140.1/go.mod h1:yulaRKpwoWe5y0w4PFAAFbxi7M6AbqA1XBN6POYpEEc=
+buf.build/gen/go/coreweave/cks/protocolbuffers/go v1.36.12-20261222213748-dc3ab9eda140.2 h1:HOMdwOzslonMLUUoBdP5Ag9dNhcS2juoOZaZjRWmFU0=
+buf.build/gen/go/coreweave/cks/protocolbuffers/go v1.36.12-20261222213748-dc3ab9eda140.2/go.mod h1:CjeGgn/pCvkEKM4fHiPQvPLGOt9f1sT7JD+kZOxamwo=
 buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.2.0-20261208020307-30f640cc827e.1 h1:F+K80X8/2OUzbvQRxUgl5lM8qBI9HDqejY78ImmlYxg=
 buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.2.0-20261208020307-30f640cc827e.1/go.mod h1:f4/ZLm/cLWOs54oXayaTJVrB0Maq1W2r8aIoSI+ZXhE=
 buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261208020307-30f640cc827e.2 h1:QzpLXuMLOjDXbQ0xuzvOownLxgf2JX8/aZkE5MjVqns=
