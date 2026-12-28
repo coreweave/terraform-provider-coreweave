@@ -24,7 +24,7 @@ jobs:
     steps:
       - name: Fetch release app credentials
         id: doppler
-        uses: dopplerhq/secrets-fetch-action@6f470bbb4b6a3e200e9e411a0642ad7b12c09324 # v1.3.1
+        uses: dopplerhq/secrets-fetch-action@b2b4eeeab4991d60546bcba16f46a189eda9e764 # v2.0.1
         with:
           doppler-token: ${{ secrets.DOPPLER_RELEASE_HELPER_TOKEN }}
 
