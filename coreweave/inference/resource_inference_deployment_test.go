@@ -3,6 +3,7 @@ package inference_test
 import (
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"testing"
 	"time"
 
@@ -449,6 +450,17 @@ func TestInferenceDeployment_ToUpdateRequest_Fields(t *testing.T) {
 	t.Parallel()
 
 	ctx := t.Context()
+	const claimB = "22222222-2222-4222-8222-222222222222"
+	decodeClaims := []string{claimB, testClaimID}
+	prefillClaims := []string{testClaimID, claimB}
+	decodeClaimList, claimDiags := types.ListValueFrom(ctx, types.StringType, decodeClaims)
+	if claimDiags.HasError() {
+		t.Fatal(claimDiags)
+	}
+	prefillClaimList, claimDiags := types.ListValueFrom(ctx, types.StringType, prefillClaims)
+	if claimDiags.HasError() {
+		t.Fatal(claimDiags)
+	}
 	gwIds := types.SetValueMust(types.StringType, []attr.Value{types.StringValue("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")})
 	ccList, _ := types.ListValueFrom(ctx, types.StringType, []string{"CAPACITY_CLASS_RESERVED"})
 	engineEnv := types.MapValueMust(types.StringType, map[string]attr.Value{
@@ -480,6 +492,7 @@ func TestInferenceDeployment_ToUpdateRequest_Fields(t *testing.T) {
 			Max:             types.Int64Value(8),
 			Priority:        types.Int64Value(100),
 			CapacityClasses: ccList,
+			Claims:          decodeClaimList,
 			Concurrency:     types.Int64Value(4),
 		},
 		Traffic: &inference.TrafficModel{
@@ -489,6 +502,7 @@ func TestInferenceDeployment_ToUpdateRequest_Fields(t *testing.T) {
 			PrefillResources: &inference.ResourcesModel{InstanceType: types.StringValue("A100_80GB_SXM4"), GpuCount: types.Int64Value(1)},
 			PrefillAutoscaling: &inference.PDPoolAutoscalingModel{
 				Min: types.Int64Value(3), Max: types.Int64Value(5), Concurrency: types.Int64Value(16),
+				CapacityClasses: ccList, Claims: prefillClaimList,
 			},
 		},
 	}
@@ -527,6 +541,25 @@ func TestInferenceDeployment_ToUpdateRequest_Fields(t *testing.T) {
 	}
 	if req.Autoscaling.Concurrency != 4 {
 		t.Errorf("Autoscaling.Concurrency: expected 4, got %d", req.Autoscaling.Concurrency)
+	}
+	if got := req.GetAutoscaling().GetClaims(); !slices.Equal(got, decodeClaims) {
+		t.Fatalf("Autoscaling.Claims = %v, want %v", got, decodeClaims)
+	}
+	if got := req.GetPd().GetPrefillAutoscaling().GetClaims(); !slices.Equal(got, prefillClaims) {
+		t.Fatalf("Pd.PrefillAutoscaling.Claims = %v, want %v", got, prefillClaims)
+	}
+	var imported inference.InferenceDeploymentResourceModel
+	if diags := inference.SetFromDeployment(&imported, &inferencev1.Deployment{Spec: &inferencev1.DeploymentSpec{Autoscaling: req.Autoscaling, Pd: req.Pd}}, false); diags.HasError() {
+		t.Fatal(diags)
+	}
+	if !imported.Autoscaling.Claims.Equal(m.Autoscaling.Claims) {
+		t.Fatalf("decode claims did not round trip in order: %v", imported.Autoscaling.Claims)
+	}
+	if imported.PD == nil || imported.PD.PrefillAutoscaling == nil {
+		t.Fatal("prefill pool was lost during the round trip")
+	}
+	if !imported.PD.PrefillAutoscaling.Claims.Equal(m.PD.PrefillAutoscaling.Claims) {
+		t.Fatalf("prefill claims did not round trip in order: %v", imported.PD.PrefillAutoscaling.Claims)
 	}
 	if len(req.Autoscaling.CapacityClasses) != 1 {
 		t.Fatalf("Autoscaling.CapacityClasses: expected 1 element, got %d", len(req.Autoscaling.CapacityClasses))

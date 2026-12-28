@@ -16,7 +16,6 @@ import (
 	"github.com/aws/smithy-go"
 	"github.com/hashicorp/go-cleanhttp"
 	"github.com/hashicorp/terraform-plugin-log/tflog"
-	"google.golang.org/protobuf/types/known/wrapperspb"
 )
 
 const (
@@ -34,7 +33,7 @@ type s3ClientCache struct {
 	mu sync.Mutex
 
 	client         *s3.Client
-	accessKeyInfo  *cwobjectv1.CreateAccessKeyFromJWTResponse
+	accessKeyInfo  *cwobjectv1.CreateAccessKeyFromApiTokenResponse
 	apiEndpoint    string
 	endpoint       string
 	authIdentity   string
@@ -122,10 +121,9 @@ func (c *Client) currentTime() time.Time {
 	return time.Now()
 }
 
-func (c *Client) createS3Client(ctx context.Context, zone string) (*s3.Client, *cwobjectv1.CreateAccessKeyFromJWTResponse, error) {
-	resp, err := c.CreateAccessKeyFromJWT(ctx, &cwobjectv1.CreateAccessKeyFromJWTRequest{
-		DurationSeconds: wrapperspb.UInt32(60 * 15), // 15 minutes
-	})
+func (c *Client) createS3Client(ctx context.Context, zone string) (*s3.Client, *cwobjectv1.CreateAccessKeyFromApiTokenResponse, error) {
+	// API-token credentials carry the caller's IAM groups for bucket policy evaluation.
+	resp, err := c.CreateAccessKeyFromApiToken(ctx, &cwobjectv1.CreateAccessKeyFromApiTokenRequest{})
 	if err != nil {
 		return nil, nil, err
 	}
@@ -140,8 +138,8 @@ func (c *Client) createS3Client(ctx context.Context, zone string) (*s3.Client, *
 		BaseEndpoint: aws.String(c.s3Endpoint),
 		Credentials: aws.NewCredentialsCache(credentials.NewStaticCredentialsProvider(
 			resp.AccessKeyId,
-			resp.SecretKey,
-			"",
+			resp.SecretAccessKey,
+			resp.GetToken().GetValue(),
 		)),
 		HTTPClient:                 httpClient,
 		Region:                     zone, // must be non-empty and a valid DNS subdomain
@@ -269,11 +267,11 @@ func (c *Client) refreshS3Client(
 	}
 }
 
-func accessKeyExpiry(keyInfo *cwobjectv1.CreateAccessKeyFromJWTResponse) time.Time {
-	if keyInfo == nil || keyInfo.GetExpiry() == nil {
+func accessKeyExpiry(keyInfo *cwobjectv1.CreateAccessKeyFromApiTokenResponse) time.Time {
+	if keyInfo == nil || keyInfo.GetExpiration() == nil {
 		return time.Time{}
 	}
-	return keyInfo.GetExpiry().AsTime()
+	return keyInfo.GetExpiration().AsTime()
 }
 
 func waitForRefresh(ctx context.Context, refresh *s3ClientRefresh) (*s3.Client, error) {

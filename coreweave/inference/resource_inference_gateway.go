@@ -145,6 +145,7 @@ func (r *InferenceGatewayResource) Schema(_ context.Context, _ resource.SchemaRe
 							Computed:            true,
 							MarkdownDescription: "The condition status (`True`, `False`, or `Unknown`).",
 						},
+						"zone": schema.StringAttribute{Computed: true, MarkdownDescription: "Zone associated with this condition; empty for conditions that apply globally."},
 						"last_update_time": schema.StringAttribute{
 							Computed:            true,
 							MarkdownDescription: "RFC3339 timestamp of the last condition transition.",

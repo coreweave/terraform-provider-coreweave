@@ -4,12 +4,15 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
-	"fmt"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
+	"time"
 
 	"github.com/coreweave/terraform-provider-coreweave/internal/auth"
+	retryablehttp "github.com/hashicorp/go-retryablehttp"
 )
 
 var (
@@ -44,19 +47,17 @@ func baseRetryPolicy(resp *http.Response, err error) (bool, error) {
 		return true, nil
 	}
 
-	// 429 Too Many Requests is recoverable. Sometimes the server puts
-	// a Retry-After response header to indicate when the server is
-	// available to start processing request from client.
-	if resp.StatusCode == http.StatusTooManyRequests {
-		return true, nil
+	if resp == nil {
+		return false, nil
 	}
-
-	// Check the response code. We retry on 500-range responses to allow
-	// the server time to recover, as 500's are typically not permanent
-	// errors and may relate to outages on the server side. This will catch
-	// invalid response codes as well, like 0 and 999.
-	if resp.StatusCode == 0 || (resp.StatusCode >= 500 && resp.StatusCode != http.StatusNotImplemented) {
-		return true, fmt.Errorf("unexpected HTTP status %s", resp.Status)
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		// Quota exhaustion uses the same status as rate limiting. Retry-After is the
+		// server's signal that waiting can help; permanent quota failures omit it.
+		_, retryable := retryAfterDelay(resp.Header.Get(retryAfterHeader), time.Now())
+		return retryable, nil
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true, nil
 	}
 
 	return false, nil
@@ -106,13 +107,10 @@ func RetryPolicy(ctx context.Context, resp *http.Response, err error) (bool, err
 		return false, nil
 	}
 	if ctx.Err() != nil {
-		// do not retry on context.Canceled errors
-		if errors.Is(ctx.Err(), context.Canceled) {
-			return false, ctx.Err()
-		}
-
-		// context.DeadlineExceeded is retried to handle intermittent timeouts
-		return true, ctx.Err()
+		return false, ctx.Err()
+	}
+	if errors.Is(err, context.Canceled) {
+		return false, err
 	}
 
 	// Retry an attempt-level timeout with a freshly resolved token.
@@ -125,5 +123,65 @@ func RetryPolicy(ctx context.Context, resp *http.Response, err error) (bool, err
 		return false, err
 	}
 
+	// Stop before retryablehttp drains the response if the server's delay cannot fit.
+	// Returning the response lets callers retain the API status and structured details.
+	if err == nil && resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
+		if deadline, ok := ctx.Deadline(); ok {
+			now := time.Now()
+			if delay, valid := retryAfterDelay(resp.Header.Get(retryAfterHeader), now); valid && delay >= deadline.Sub(now) {
+				return false, nil
+			}
+		}
+	}
+
 	return baseRetryPolicy(resp, err)
+}
+
+const retryAfterHeader = "Retry-After"
+
+// retryAfterDelay accepts both HTTP forms without allowing delta-seconds to overflow a duration.
+func retryAfterDelay(value string, now time.Time) (time.Duration, bool) {
+	if value == "" {
+		return 0, false
+	}
+	if seconds, err := strconv.ParseUint(value, 10, 64); err == nil {
+		const maxSeconds = uint64((1<<63 - 1) / time.Second)
+		if seconds > maxSeconds {
+			return 0, false
+		}
+		return time.Duration(seconds) * time.Second, true
+	}
+	when, err := http.ParseTime(value)
+	if err != nil {
+		return 0, false
+	}
+	return max(when.Sub(now), 0), true
+}
+
+// retryBackoff keeps the server's requested delay, including values above the local cap.
+// Equal jitter on the exponential fallback spreads Terraform's parallel requests across the retry window.
+func retryBackoff(minWait, maxWait time.Duration, attempt int, resp *http.Response) time.Duration {
+	if resp != nil && (resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusServiceUnavailable) {
+		if delay, ok := retryAfterDelay(resp.Header.Get(retryAfterHeader), time.Now()); ok {
+			return delay
+		}
+	}
+	delay := retryablehttp.DefaultBackoff(minWait, maxWait, attempt, nil)
+	if delay <= 0 {
+		return 0
+	}
+	//nolint:gosec // Retry jitter does not require cryptographic randomness.
+	return delay - time.Duration(rand.Int64N(int64(delay/2)+1))
+}
+
+// retryErrorHandler preserves exhausted API responses but closes bodies that an
+// http.Client would otherwise discard when the transport also returns an error.
+func retryErrorHandler(resp *http.Response, err error, _ int) (*http.Response, error) {
+	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		return nil, err
+	}
+	return resp, nil
 }

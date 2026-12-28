@@ -90,7 +90,7 @@ func commonEndpointSchema(ctx context.Context) map[string]schema.Attribute {
 		"credentials_version": schema.Int64Attribute{
 			MarkdownDescription: "Rotation counter for `credentials`. Credential attributes are write-only, so they are null in both plan and state and cannot produce a diff on their own. " +
 				"Increment this whenever you change a credential value; the next apply then sends the new credentials. " +
-				"**Changing a credential without incrementing this is a silent no-op** — the stored credentials are left as they are.",
+				"**Changing a credential without incrementing this is a silent no-op**. The stored credentials are left as they are.",
 			Optional: true,
 			Validators: []validator.Int64{
 				int64validator.AtLeast(0),

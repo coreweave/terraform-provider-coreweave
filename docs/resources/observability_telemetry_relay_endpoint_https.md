@@ -60,7 +60,7 @@ resource "coreweave_observability_telemetry_relay_endpoint_https" "example" {
 
 - `compression` (String) Compression applied to the request body. Must be one of: `COMPRESSION_TYPE_NONE`, `COMPRESSION_TYPE_GZIP`. Omit for uncompressed delivery; `COMPRESSION_TYPE_NONE` records that compression was explicitly disabled.
 - `credentials` (Attributes) Authentication credentials for the HTTPS endpoint. Exactly one of `basic_auth` or `auth_headers` must be set. The values are write-only: they are sent to the API and never read back, so changing one only takes effect if you also increment `credentials_version`. Removing this block clears the stored credentials. (see [below for nested schema](#nestedatt--credentials))
-- `credentials_version` (Number) Rotation counter for `credentials`. Credential attributes are write-only, so they are null in both plan and state and cannot produce a diff on their own. Increment this whenever you change a credential value; the next apply then sends the new credentials. **Changing a credential without incrementing this is a silent no-op** — the stored credentials are left as they are.
+- `credentials_version` (Number) Rotation counter for `credentials`. Credential attributes are write-only, so they are null in both plan and state and cannot produce a diff on their own. Increment this whenever you change a credential value; the next apply then sends the new credentials. **Changing a credential without incrementing this is a silent no-op**. The stored credentials are left as they are.
 - `timeouts` (Attributes) (see [below for nested schema](#nestedatt--timeouts))
 - `tls` (Attributes) Configuration for TLS connections. (see [below for nested schema](#nestedatt--tls))
 

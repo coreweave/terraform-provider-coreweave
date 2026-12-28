@@ -28,7 +28,7 @@ variable "org_id" {
 
 resource "coreweave_container_registry_namespace" "images" {
   name                         = "example-images"
-  zone                         = "US-LAB-01A"
+  zone                         = "US-EAST-04A"
   initial_access_configuration = {}
 }
 

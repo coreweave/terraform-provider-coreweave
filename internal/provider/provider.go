@@ -271,6 +271,7 @@ func (p *CoreweaveProvider) DataSources(ctx context.Context) []func() datasource
 		cks.NewClusterDataSource,
 		objectstorage.NewBucketPolicyDocumentDataSource,
 		inference.NewInferenceDeploymentParametersDataSource,
+		inference.NewInferenceHotLoadReplicasDataSource,
 		inference.NewCapacityClaimParametersDataSource,
 		inference.NewGatewayParametersDataSource,
 		iam.NewOIDCConfigDataSource,

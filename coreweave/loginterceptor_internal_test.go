@@ -22,6 +22,7 @@ const (
 	secretAccessKey    = "SAK-must-not-be-logged"
 	secretSession      = "SESSION-must-not-be-logged"
 	secretSessionToken = "TOKEN-must-not-be-logged"
+	secretGroup        = "GROUP-must-not-be-logged"
 
 	// Values that must survive, so an over-broad redaction fails too.
 	publicSlug        = "endpoint-slug"
@@ -36,7 +37,7 @@ const (
 
 // secretValues is every fake credential above; no formatted log line may contain any.
 var secretValues = []string{
-	secretPassword, secretHeader, secretAccessKey, secretSession, secretSessionToken,
+	secretPassword, secretHeader, secretAccessKey, secretSession, secretSessionToken, secretGroup,
 }
 
 // Registration is by string, so a rename would silently stop redacting.
@@ -136,6 +137,9 @@ func apiTokenAccessKeyResponse() *cwobjectv1.CreateAccessKeyFromApiTokenResponse
 	resp.SetAccessKeyId(publicAccessKeyID)
 	resp.SetSecretAccessKey(secretAccessKey)
 	resp.SetToken(wrapperspb.String(secretSessionToken))
+	resp.SetMultiAttributes(map[string]*cwobjectv1.AttributeList{
+		"iam:test:groups": {Values: []string{secretGroup}},
+	})
 	return resp
 }
 
@@ -231,7 +235,7 @@ func redactionCases() []redactionCase {
 		{
 			name:    "access key from api token",
 			message: apiTokenAccessKeyResponse(),
-			cleared: []string{string(fieldSecretAccessKey), string(fieldToken)},
+			cleared: []string{string(fieldSecretAccessKey), string(fieldToken), "multi_attributes"},
 			remains: []string{publicAccessKeyID},
 		},
 		{

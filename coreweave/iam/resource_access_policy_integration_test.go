@@ -81,7 +81,7 @@ func (s *accessPolicyTestServer) CreateAccessPolicy(_ context.Context, request *
 	input := request.GetAccessPolicy()
 	policy := &directoryv1alpha.AccessPolicy{
 		Name: name, Uid: uid, OrgId: "a1b2c3", Description: input.GetDescription(),
-		PolicyType: directoryv1alpha.PolicyType_POLICY_TYPE_CUSTOM, Active: true,
+		PolicyType: directoryv1alpha.PolicyType_POLICY_TYPE_CUSTOM, Active: proto.Bool(true),
 		Rules: s.assignRuleIDs(input.GetRules()), CreateTime: now, UpdateTime: now,
 	}
 	s.policies[name] = policy
@@ -170,7 +170,7 @@ func (s *accessPolicyTestServer) deactivateAll() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, policy := range s.policies {
-		policy.Active = false
+		policy.Active = proto.Bool(false)
 	}
 }
 

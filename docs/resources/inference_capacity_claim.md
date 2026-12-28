@@ -52,7 +52,7 @@ Required:
 - `capacity_type` (String) The [capacity type](https://docs.coreweave.com/products/inference/scaling#capacity-claims) for the capacity claim. Must be `CAPACITY_TYPE_MANAGED`.
 - `instance_count` (Number) The number of instances to reserve. Must be at least 1.
 - `instance_type` (String) The instance type to reserve (e.g. `gb200-4x`). Case-sensitive.
-- `zones` (Set of String) The availability zones where the capacity claim may use resources from (e.g. `US-WEST-04A`), case-sensitive. At least one is required.
+- `zones` (Set of String) The availability zones where the capacity claim may use resources from (e.g. `US-WEST-04A`), case-sensitive. Exactly one zone is currently supported for managed capacity claims.
 
 
 <a id="nestedatt--conditions"></a>
@@ -65,6 +65,7 @@ Read-Only:
 - `reason` (String) A short, machine-readable reason for the condition's last transition.
 - `status` (String) The condition status (`True`, `False`, or `Unknown`).
 - `type` (String) The condition type (e.g. `Ready`, `Progressing`).
+- `zone` (String) Zone associated with this condition; empty for conditions that apply globally.
 
 ## Import
 

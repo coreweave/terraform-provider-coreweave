@@ -33,7 +33,7 @@ var redactedFields = map[protoreflect.FullName][]protoreflect.Name{
 	"coreweave.telemetryrelay.svc.cluster.v1beta1.UpdateEndpointRequest": {"kafka", "prometheus", "s3", "https"},
 
 	"coreweave.cwobject.v1.CreateAccessKeyFromJWTResponse":            {fieldSecretKey},
-	"coreweave.cwobject.v1.CreateAccessKeyFromApiTokenResponse":       {fieldSecretAccessKey, fieldToken},
+	"coreweave.cwobject.v1.CreateAccessKeyFromApiTokenResponse":       {fieldSecretAccessKey, fieldToken, "multi_attributes"},
 	"coreweave.cwobject.v1.CreateAccessKeyFromSAMLResponse":           {fieldSecretKey},
 	"coreweave.cwobject.v1.CreateAccessKeyFromContainerCredsResponse": {fieldSecretAccessKey, fieldToken},
 	"coreweave.cwobject.v1.CreateAccessKeyFromOIDCResponse":           {fieldSecretKey},

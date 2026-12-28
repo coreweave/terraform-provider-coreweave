@@ -89,6 +89,7 @@ Read-Only:
 - `reason` (String) Machine-readable condition reason.
 - `status` (String) Condition status.
 - `type` (String) Condition type.
+- `zone` (String) Zone associated with this condition; empty for conditions that apply globally.
 
 
 <a id="nestedatt--snapshot_chain"></a>

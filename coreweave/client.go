@@ -67,10 +67,11 @@ func NewClientWithOptions(
 	rc.RetryMax = 10
 	rc.RetryWaitMin = 200 * time.Millisecond
 	rc.RetryWaitMax = 5 * time.Second
-	// Jittered exponential back-off (min*2^n) with capping.
-	rc.Backoff = retryablehttp.DefaultBackoff
-	// Retry transient transport failures, 429 responses, and server errors other
-	// than 501 while rejecting permanent request and certificate failures.
+	// Honor server retry delays and jitter the bounded exponential fallback.
+	rc.Backoff = retryBackoff
+	// Preserve the final API status, body, and headers when HTTP retries are exhausted.
+	rc.ErrorHandler = retryErrorHandler
+	// Retry transient transport failures, rate limits with Retry-After, and HTTP 502/503/504.
 	rc.CheckRetry = RetryPolicy
 
 	authenticatedTransport, err := auth.NewTransport(rc.HTTPClient.Transport, tokenSource, endpoint)

@@ -52,7 +52,7 @@ type hotLoadImportHandler struct {
 func (h *hotLoadImportHandler) CreateDeployment(_ context.Context, req *v1.CreateDeploymentRequest) (*v1.CreateDeploymentResponse, error) {
 	h.deployment = &v1.Deployment{
 		Spec: &v1.DeploymentSpec{
-			Id: "11111111-1111-4111-8111-111111111111", Name: req.Name,
+			Id: testClaimID, Name: req.Name,
 			GatewayIds: req.GatewayIds, Runtime: req.Runtime,
 			Resources: req.Resources, Model: req.Model, Autoscaling: req.Autoscaling,
 			Traffic: req.Traffic, Disabled: req.Disabled, HotLoad: req.HotLoad, Pd: req.Pd,
@@ -121,7 +121,7 @@ resource "coreweave_inference_deployment" "test" {
   lifecycle { destroy = false }
 }`},
 					{Config: config, ResourceName: address, ImportState: true,
-						ImportStateId: "11111111-1111-4111-8111-111111111111", ImportStatePersist: true},
+						ImportStateId: testClaimID, ImportStatePersist: true},
 					{Config: config, PlanOnly: true, ConfigPlanChecks: testresource.ConfigPlanChecks{
 						PostApplyPreRefresh: []plancheck.PlanCheck{plancheck.ExpectResourceAction(address, plancheck.ResourceActionNoop)},
 					}},

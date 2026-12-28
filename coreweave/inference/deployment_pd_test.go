@@ -42,7 +42,7 @@ func TestDeploymentPDLifecycle(t *testing.T) {
 	const address = "coreweave_inference_deployment.test"
 	withPD := pdDeploymentConfig(`pd = {
     prefill_resources   = { instance_type = "gb300-4x-e", gpu_count = 4 }
-    prefill_autoscaling = { min = 1, max = 4, concurrency = 8 }
+    prefill_autoscaling = { min = 1, max = 4, concurrency = 8, capacity_classes = ["CAPACITY_CLASS_RESERVED", "CAPACITY_CLASS_PREEMPTIBLE"], claims = ["11111111-1111-4111-8111-111111111111"] }
   }`)
 	changedPD := pdDeploymentConfig(`pd = {
     prefill_resources   = { instance_type = "gb300-4x-e", gpu_count = 8 }

@@ -46,7 +46,7 @@ resource "coreweave_inference_deployment" "example" {
     min              = 1
     max              = 4
     priority         = 100
-    capacity_classes = ["CAPACITY_CLASS_RESERVED", "CAPACITY_CLASS_ON_DEMAND"]
+    capacity_classes = ["CAPACITY_CLASS_RESERVED", "CAPACITY_CLASS_PREEMPTIBLE"]
     concurrency      = 16
   }
 
@@ -60,6 +60,13 @@ resource "coreweave_inference_deployment" "example" {
   #   bucket          = "my-checkpoint-bucket"
   #   path_prefix     = "runs/my-model"
   #   transition_mode = "TRANSITION_MODE_ASYNC"
+  # }
+
+  # Optional: restrict external destinations. Platform-blocked destinations
+  # remain blocked in every mode. Omitting this object defaults to MODE_OPEN.
+  # egress = {
+  #   mode                          = "MODE_ALLOW_LIST"
+  #   allowed_destination_ip_ranges = ["203.0.113.0/24", "2001:db8::/32"]
   # }
 }
 ```
@@ -79,6 +86,7 @@ resource "coreweave_inference_deployment" "example" {
 ### Optional
 
 - `disabled` (Boolean) Whether the deployment is disabled.
+- `egress` (Attributes) External network access policy. Defaults to `MODE_OPEN`; removing this object resets the policy to open. Platform-blocked destinations remain blocked in every mode. Changes apply in place. (see [below for nested schema](#nestedatt--egress))
 - `hot_load` (Attributes) Checkpoint hot-loading configuration. Immutable after creation; adding, changing or removing it replaces the deployment. (see [below for nested schema](#nestedatt--hot_load))
 - `pd` (Attributes) Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place. (see [below for nested schema](#nestedatt--pd))
 - `traffic` (Attributes) Traffic configuration. Omit to accept the API default (weight 0, which normalizes to 100% when no other deployment shares the model name). After apply, `weight` is populated from the API. (see [below for nested schema](#nestedatt--traffic))
@@ -89,6 +97,8 @@ resource "coreweave_inference_deployment" "example" {
 - `created_at` (String) RFC3339 timestamp of when the deployment was created.
 - `id` (String) The unique identifier of the deployment.
 - `organization_id` (String) The organization ID that owns the deployment.
+- `rollout_revision` (Number) Specification revision of the last customer change that permits a workload rollout; starts at one.
+- `spec_revision` (Number) Monotonically increasing revision of the semantic deployment specification.
 - `status` (String) The current status of the deployment. See the [Inference API overview](https://docs.coreweave.com/products/inference/reference/api-overview) for status values. Creation and updates return once resources are applied rather than once the deployment is serving, so the status may not be ready immediately. Poll the API for live readiness.
 - `updated_at` (String) RFC3339 timestamp of when the deployment was last updated.
 
@@ -102,7 +112,8 @@ Required:
 
 Optional:
 
-- `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`.
+- `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`, `CAPACITY_CLASS_PREEMPTIBLE`. `CAPACITY_CLASS_ON_DEMAND` is deprecated; use `CAPACITY_CLASS_PREEMPTIBLE`.
+- `claims` (List of String) Capacity claim UUIDs for reserved capacity, in preference order. At most 12 unique IDs. When capacity classes are specified, they must include `CAPACITY_CLASS_RESERVED`. Omit to use any available reserved capacity.
 - `concurrency` (Number) Concurrency per instance target (≥1). Controls latency vs throughput tradeoffs.
 - `priority` (Number) Priority for cross-deployment scaling, from 1 to 100. Omit or set to 0 to leave unset. Higher values win when there is contention.
 
@@ -140,6 +151,18 @@ Optional:
 - `version` (String) The version of the engine. If not set, defaults to the latest available version. Must follow semver format (e.g. `1.2.3`).
 
 
+<a id="nestedatt--egress"></a>
+### Nested Schema for `egress`
+
+Required:
+
+- `mode` (String) External egress mode: `MODE_OPEN`, `MODE_CLOSED`, or `MODE_ALLOW_LIST`.
+
+Optional:
+
+- `allowed_destination_ip_ranges` (Set of String) Up to 50 unique IPv4 or IPv6 CIDR prefixes. Required and non-empty for `MODE_ALLOW_LIST`; must be empty for other modes.
+
+
 <a id="nestedatt--hot_load"></a>
 ### Nested Schema for `hot_load`
 
@@ -158,7 +181,7 @@ Optional:
 
 Required:
 
-- `prefill_autoscaling` (Attributes) Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. The prefill pool uses the API default capacity classes and does not inherit `autoscaling.capacity_classes`. (see [below for nested schema](#nestedatt--pd--prefill_autoscaling))
+- `prefill_autoscaling` (Attributes) Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. Set capacity classes and claims independently for each pool; omitted prefill settings use API defaults. (see [below for nested schema](#nestedatt--pd--prefill_autoscaling))
 - `prefill_resources` (Attributes) GPU resource configuration for the prefill pool. (see [below for nested schema](#nestedatt--pd--prefill_resources))
 
 <a id="nestedatt--pd--prefill_autoscaling"></a>
@@ -171,6 +194,8 @@ Required:
 
 Optional:
 
+- `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`, `CAPACITY_CLASS_PREEMPTIBLE`. `CAPACITY_CLASS_ON_DEMAND` is deprecated; use `CAPACITY_CLASS_PREEMPTIBLE`.
+- `claims` (List of String) Capacity claim UUIDs for reserved capacity, in preference order. At most 12 unique IDs. When capacity classes are specified, they must include `CAPACITY_CLASS_RESERVED`. Omit to use any available reserved capacity.
 - `concurrency` (Number) Concurrency per prefill instance target (≥1).
 
 
@@ -202,6 +227,7 @@ Read-Only:
 - `reason` (String) A short, machine-readable reason for the condition's last transition.
 - `status` (String) The condition status (`True`, `False`, or `Unknown`).
 - `type` (String) The condition type (e.g. `Ready`, `Progressing`).
+- `zone` (String) Zone associated with this condition; empty for conditions that apply globally.
 
 ## Import
 
