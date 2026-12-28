@@ -10,6 +10,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -45,7 +46,7 @@ func TestAccessPolicyModelRoundTrip(t *testing.T) {
 		OrgId:       "a1b2c3",
 		Description: "Deployment permissions",
 		PolicyType:  directoryv1alpha.PolicyType_POLICY_TYPE_CUSTOM,
-		Active:      true,
+		Active:      proto.Bool(true),
 		Rules: []*directoryv1alpha.AccessPolicyRule{{
 			Id:              "33333333-3333-4333-8333-333333333333",
 			Actions:         []string{"read_auth", "write_auth"},
@@ -193,7 +194,7 @@ func TestAccessPolicyFillUnknownFromProtoPreservesKnownValues(t *testing.T) {
 		OrgId:       "a1b2c3",
 		Description: "Remote description",
 		PolicyType:  directoryv1alpha.PolicyType_POLICY_TYPE_CUSTOM,
-		Active:      false,
+		Active:      proto.Bool(false),
 		Rules:       []*directoryv1alpha.AccessPolicyRule{{Actions: []string{"read_auth"}}},
 		CreateTime:  timestamppb.New(remoteCreatedAt),
 		UpdateTime:  timestamppb.New(remoteUpdatedAt),
@@ -236,7 +237,7 @@ func TestAccessPolicyFillUnknownFromProtoResolvesUnknownValues(t *testing.T) {
 		OrgId:       "a1b2c3",
 		Description: "Remote description",
 		PolicyType:  directoryv1alpha.PolicyType_POLICY_TYPE_CUSTOM,
-		Active:      true,
+		Active:      proto.Bool(true),
 		CreateTime:  timestamppb.New(time.Date(2026, time.November, 13, 10, 0, 0, 0, time.UTC)),
 		UpdateTime:  timestamppb.New(time.Date(2026, time.November, 13, 10, 1, 0, 0, time.UTC)),
 	}
