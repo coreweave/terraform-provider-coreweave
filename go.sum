@@ -32,10 +32,10 @@ buf.build/gen/go/coreweave/telemetry-relay/connectrpc/go/v2 v2.2.0-2026120219370
 buf.build/gen/go/coreweave/telemetry-relay/connectrpc/go/v2 v2.2.0-20261202193701-ceed6995b4f7.1/go.mod h1:t7hk29KFm4E6b6y4spStru9FYsmd1Z+WuHk4N7l37AA=
 buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go v1.36.12-20261202193701-ceed6995b4f7.2 h1:dlZyxwCxLd/DU6kVLiHVUgUYw9Vx7Fu4eSZ2Ee3iNVA=
 buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go v1.36.12-20261202193701-ceed6995b4f7.2/go.mod h1:NR0sF3FVB0AjIj0YH14EllnMLTBcWLGYb3/npXF3Zxo=
-buf.build/gen/go/coreweave/workload-federation/connectrpc/go/v2 v2.0.0-20261013191007-c36df30df3ed.1 h1:2VHEz+K1RjSPVX0c7wZ/MJWdu6qXZSaLHiN1L8CsBt8=
-buf.build/gen/go/coreweave/workload-federation/connectrpc/go/v2 v2.0.0-20261013191007-c36df30df3ed.1/go.mod h1:qQLuftwl1vZhQJASJmFHvHvXsu3e+CSoQq+uOdJOhd8=
-buf.build/gen/go/coreweave/workload-federation/protocolbuffers/go v1.36.12-20261013191007-c36df30df3ed.2 h1:9yIHtVJG6N7qyFvP36WsqMZO3rvpBancK7InJdvy9VI=
-buf.build/gen/go/coreweave/workload-federation/protocolbuffers/go v1.36.12-20261013191007-c36df30df3ed.2/go.mod h1:ERWOwbhSbVzsNRKlFcPZ5phYvU69aSoNFlWZoxmCI/w=
+buf.build/gen/go/coreweave/workload-federation/connectrpc/go/v2 v2.2.0-20261214205837-f9d32fd3accd.1 h1:rYW6MGy6S4yOjRcDKEWzpWGRRCGZPCQ7ElvHzRyDDnw=
+buf.build/gen/go/coreweave/workload-federation/connectrpc/go/v2 v2.2.0-20261214205837-f9d32fd3accd.1/go.mod h1:9OOb/3gzP7qyBYT0hrDpoqKVRI/kL3KWUdgb4AGss/4=
+buf.build/gen/go/coreweave/workload-federation/protocolbuffers/go v1.36.12-20261214205837-f9d32fd3accd.2 h1:Y7mf3XRYtNzuP2ZeoLxQ/HmkqXY+fMjEpEBtT5IvKpI=
+buf.build/gen/go/coreweave/workload-federation/protocolbuffers/go v1.36.12-20261214205837-f9d32fd3accd.2/go.mod h1:ERWOwbhSbVzsNRKlFcPZ5phYvU69aSoNFlWZoxmCI/w=
 buf.build/gen/go/gnostic/gnostic/protocolbuffers/go v1.36.12-20230414000709-087bc8072ce4.2 h1:ZXEI+qE54FRhRcNAJOpvwU6CLLTgF4Etr87l3qECkcI=
 buf.build/gen/go/gnostic/gnostic/protocolbuffers/go v1.36.12-20230414000709-087bc8072ce4.2/go.mod h1:Y6uGzulgNTMSJafTYzhV2xKPPiUnSoE1AStyVM9mBbI=
 buf.build/gen/go/grpc-ecosystem/grpc-gateway/protocolbuffers/go v1.36.12-20260928204428-da388df5b314.2 h1:qpaCbuXIdUIsXCqVyugFaBzZQhRF2g8ki2X/mqEOu+Q=

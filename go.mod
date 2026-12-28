@@ -20,8 +20,8 @@ require (
 	buf.build/gen/go/coreweave/sandbox/protocolbuffers/go v1.36.12-20261224171237-b106daf8b88a.2
 	buf.build/gen/go/coreweave/telemetry-relay/connectrpc/go/v2 v2.2.0-20261202193701-ceed6995b4f7.1
 	buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go v1.36.12-20261202193701-ceed6995b4f7.2
-	buf.build/gen/go/coreweave/workload-federation/connectrpc/go/v2 v2.0.0-20261013191007-c36df30df3ed.1
-	buf.build/gen/go/coreweave/workload-federation/protocolbuffers/go v1.36.12-20261013191007-c36df30df3ed.2
+	buf.build/gen/go/coreweave/workload-federation/connectrpc/go/v2 v2.2.0-20261214205837-f9d32fd3accd.1
+	buf.build/gen/go/coreweave/workload-federation/protocolbuffers/go v1.36.12-20261214205837-f9d32fd3accd.2
 	buf.build/go/protovalidate v1.4.1
 	cloud.google.com/go/longrunning v1.6.0
 	connectrpc.com/connect/v2 v2.2.0
