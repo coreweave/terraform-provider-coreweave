@@ -168,7 +168,7 @@ func TestIDPConfigConfigValidatorsRejectExactlyImpossibleSAML(t *testing.T) {
 	})
 }
 
-func TestIDPConfigWritesRecognizeDeactivationsAndCreatedConfigs(t *testing.T) {
+func TestIDPConfigWritesRecognizeDeactivationsAndActiveApplies(t *testing.T) {
 	t.Parallel()
 	const name = "organizations/a1b2c3/idpConfigs/saml"
 	const url = "https://idp.example.com/metadata"
@@ -178,7 +178,7 @@ func TestIDPConfigWritesRecognizeDeactivationsAndCreatedConfigs(t *testing.T) {
 	metadata := func() *directoryv1alpha.WorkforceSamlDetails {
 		return &directoryv1alpha.WorkforceSamlDetails{MetadataUrl: url, SamlGroupSyncEnabled: true}
 	}
-	writes := &idpConfigWrites{last: map[string]idpConfigWrite{}}
+	writes := &idpConfigWrites{last: map[string]idpConfigWrite{}, existing: map[string]bool{}}
 	assert.False(t, writes.deactivationPending(config(true, metadata())), "nothing was written")
 
 	for kind, label := range map[idpConfigWriteKind]string{idpConfigCreated: "create", idpConfigUpdated: "update"} {
@@ -188,7 +188,7 @@ func TestIDPConfigWritesRecognizeDeactivationsAndCreatedConfigs(t *testing.T) {
 
 	writes.record(config(false, metadata()), idpConfigDeactivated)
 	assert.True(t, writes.deactivationPending(config(true, metadata())))
-	assert.False(t, writes.created(config(false, metadata())), "a deactivation is not a create")
+	assert.False(t, writes.appliedActive(name), "a deactivation is not an active apply")
 	assert.False(t, writes.deactivationPending(&directoryv1alpha.IdpConfig{Name: "organizations/z9y8x7/idpConfigs/saml", Active: true, WorkforceSaml: metadata()}), "another organization")
 	for label, change := range map[string]func(*directoryv1alpha.WorkforceSamlDetails){
 		"another metadata URL":          func(d *directoryv1alpha.WorkforceSamlDetails) { d.MetadataUrl = "https://other.example.com/metadata" },
@@ -206,13 +206,10 @@ func TestIDPConfigWritesRecognizeDeactivationsAndCreatedConfigs(t *testing.T) {
 
 	writes.record(config(true, metadata()), idpConfigCreated)
 	assert.False(t, writes.deactivationPending(config(true, metadata())), "the last write was a create")
-	assert.True(t, writes.created(config(true, metadata())))
-	other := metadata()
-	other.MetadataUrl = "https://other.example.com/metadata"
-	assert.False(t, writes.created(config(true, other)))
+	assert.True(t, writes.appliedActive(name))
 
 	writes.forget(name)
-	assert.False(t, writes.created(config(true, metadata())), "forgotten before another apply")
+	assert.False(t, writes.appliedActive(name), "forgotten once another apply is accepted")
 }
 
 func TestIDPConfigNotBlankValidator(t *testing.T) {

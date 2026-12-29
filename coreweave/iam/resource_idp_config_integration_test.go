@@ -26,6 +26,7 @@ import (
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
@@ -68,6 +69,9 @@ type idpConfigTestServer struct {
 	// return handled=true. They run with mu held.
 	applyHook func(s *idpConfigTestServer, input *directoryv1alpha.IdpConfig) (response *directoryv1alpha.IdpConfig, handled bool)
 	getHook   func(s *idpConfigTestServer) (response *directoryv1alpha.IdpConfig, handled bool)
+	// readHook runs with mu held before getHook on every GetIdpConfig call
+	// and answers it when it returns a configuration or an error.
+	readHook func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, error)
 	// beforeGet runs without mu held, so it can block one request until
 	// another arrives.
 	beforeGet func()
@@ -153,6 +157,11 @@ func (s *idpConfigTestServer) GetIdpConfig(_ context.Context, request *directory
 	if s.notFoundGets > 0 {
 		s.notFoundGets--
 		return nil, connect.Errorf(connect.CodeNotFound, "IdP configuration not found")
+	}
+	if s.readHook != nil {
+		if response, err := s.readHook(s); response != nil || err != nil {
+			return response, err
+		}
 	}
 	if s.getHook != nil {
 		if response, handled := s.getHook(s); handled {
@@ -925,6 +934,373 @@ func TestIDPConfigResourceDestroyRetriesWhileReadReportsConfigAbsent(t *testing.
 			},
 		},
 	})
+}
+
+// staleInactiveReads answers every read with the stored configuration marked
+// inactive, as a replica that has not seen its activation does.
+func (s *idpConfigTestServer) staleInactiveReads() {
+	s.update(func(s *idpConfigTestServer) {
+		s.getHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+			stale := proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+			stale.Active = false
+			return stale, true
+		}
+	})
+}
+
+func checkSingleWarning(t *testing.T, diagnostics diag.Diagnostics, summary string, details ...string) {
+	t.Helper()
+	if diagnostics.HasError() || len(diagnostics) != 1 || diagnostics[0].Severity() != diag.SeverityWarning || diagnostics[0].Summary() != summary {
+		t.Fatalf("expected one %s warning, got %v", summary, diagnostics)
+	}
+	for _, detail := range append(details, idpConfigTestName, "may still be active") {
+		if !strings.Contains(diagnostics[0].Detail(), detail) {
+			t.Errorf("expected the warning to contain %q, got %q", detail, diagnostics[0].Detail())
+		}
+	}
+}
+
+// The acceptance tests cannot observe warnings, so these call the resource
+// directly with state that has the configuration active.
+func TestIDPConfigResourceWarnsWhenReadReportsActiveConfigInactive(t *testing.T) {
+	t.Run("refresh records it inactive", func(t *testing.T) {
+		service, server := startIDPConfigTestServer(t)
+		service.update(func(s *idpConfigTestServer) { s.config = existingActiveIDPConfig() })
+		service.staleInactiveReads()
+		r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResource())
+		resp := frameworkresource.ReadResponse{State: idpConfigResourceState(t, r, false)}
+		r.Read(t.Context(), frameworkresource.ReadRequest{State: idpConfigResourceState(t, r, false)}, &resp)
+		checkSingleWarning(t, resp.Diagnostics, "IdP Configuration Reported Inactive", "recorded it as inactive", "does not deactivate")
+		var active types.Bool
+		resp.Diagnostics.Append(resp.State.GetAttribute(t.Context(), path.Root("active"), &active)...)
+		if active.ValueBool() {
+			t.Errorf("expected state to record the configuration inactive")
+		}
+	})
+
+	t.Run("destroy removes it from state without deactivating", func(t *testing.T) {
+		service, server := startIDPConfigTestServer(t)
+		service.update(func(s *idpConfigTestServer) { s.config = existingActiveIDPConfig() })
+		service.staleInactiveReads()
+		var gets atomic.Int32
+		service.beforeGet = func() { gets.Add(1) }
+		r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResource())
+		resp := frameworkresource.DeleteResponse{State: idpConfigResourceState(t, r, false)}
+		r.Delete(t.Context(), frameworkresource.DeleteRequest{State: idpConfigResourceState(t, r, false)}, &resp)
+		checkSingleWarning(t, resp.Diagnostics, "IdP Configuration Not Active", "without deactivating it", "destroy it again")
+		if err := service.checkActive(nil); err != nil {
+			t.Error(err)
+		}
+		if err := service.checkApplyCount(0)(nil); err != nil {
+			t.Error(err)
+		}
+		if got := gets.Load(); got != 1 {
+			t.Errorf("expected one read, got %d", got)
+		}
+	})
+}
+
+func inactiveIDPConfigResourceState(t *testing.T, r frameworkresource.Resource) tfsdk.State {
+	t.Helper()
+	state := idpConfigResourceState(t, r, false)
+	if diagnostics := state.SetAttribute(t.Context(), path.Root("active"), false); diagnostics.HasError() {
+		t.Fatal(diagnostics)
+	}
+	return state
+}
+
+func TestIDPConfigResourceDoesNotWarnWhenStateHasConfigInactive(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	service.update(func(s *idpConfigTestServer) {
+		s.config = existingActiveIDPConfig()
+		s.config.Active = false
+	})
+	r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResource())
+
+	t.Run("refresh", func(t *testing.T) {
+		resp := frameworkresource.ReadResponse{State: inactiveIDPConfigResourceState(t, r)}
+		r.Read(t.Context(), frameworkresource.ReadRequest{State: inactiveIDPConfigResourceState(t, r)}, &resp)
+		if len(resp.Diagnostics) != 0 {
+			t.Errorf("expected no diagnostics, got %v", resp.Diagnostics)
+		}
+	})
+
+	t.Run("destroy", func(t *testing.T) {
+		resp := frameworkresource.DeleteResponse{State: inactiveIDPConfigResourceState(t, r)}
+		r.Delete(t.Context(), frameworkresource.DeleteRequest{State: inactiveIDPConfigResourceState(t, r)}, &resp)
+		if len(resp.Diagnostics) != 0 {
+			t.Errorf("expected no diagnostics, got %v", resp.Diagnostics)
+		}
+		if err := service.checkApplyCount(0)(nil); err != nil {
+			t.Error(err)
+		}
+	})
+}
+
+// A configuration that another resource instance created in the same run
+// exists even while reads report it absent, so a second create must not
+// overwrite it.
+func TestIDPConfigResourceRefusesSecondCreateWhileReadsReportFirstAbsent(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	service.update(func(s *idpConfigTestServer) {
+		s.readHook = func(*idpConfigTestServer) (*directoryv1alpha.IdpConfig, error) {
+			return nil, connect.Errorf(connect.CodeNotFound, "IdP configuration not found")
+		}
+	})
+	config := idpConfigProviderOnly(server.URL) + `
+resource "coreweave_iam_idp_config" "a" {
+  organization_id = "a1b2c3"
+  active          = false
+  saml            = { metadata_url = "https://idp-a.example.com/metadata" }
+}
+
+resource "coreweave_iam_idp_config" "b" {
+  organization_id = "a1b2c3"
+  active          = false
+  saml            = { metadata_url = "https://idp-b.example.com/metadata" }
+  depends_on      = [coreweave_iam_idp_config.a]
+}
+`
+
+	tfresource.UnitTest(t, tfresource.TestCase{
+		ProtoV6ProviderFactories: idpConfigProviderFactories(300 * time.Millisecond),
+		CheckDestroy:             service.checkApplyCount(1),
+		Steps: []tfresource.TestStep{{
+			Config:      config,
+			ExpectError: regexp.MustCompile(`(?s)Unable to Create IdP Configuration.*read\s+or\s+applied\s+it\s+earlier\s+in\s+this\s+run.*did\s+not\s+apply\s+any\s+changes`),
+		}},
+	})
+	if remote := service.snapshot(); remote.GetWorkforceSaml().GetMetadataUrl() != "https://idp-a.example.com/metadata" {
+		t.Errorf("expected the first configuration to be kept, got %v", remote)
+	}
+}
+
+// A rejected apply leaves the configuration as it was, so it must not erase
+// that this run activated it.
+func TestIDPConfigResourceRefusesSecondCreateAfterRejectedUpdate(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResource())
+	plan := idpConfigResourceState(t, r, false)
+	if diagnostics := plan.SetAttribute(t.Context(), path.Root("saml").AtName("metadata_url"), "https://idp.example.com/metadata"); diagnostics.HasError() {
+		t.Fatal(diagnostics)
+	}
+	create := func() frameworkresource.CreateResponse {
+		resp := frameworkresource.CreateResponse{State: plan}
+		r.Create(t.Context(), frameworkresource.CreateRequest{Plan: tfsdk.Plan(plan)}, &resp)
+		return resp
+	}
+	created := create()
+	if created.Diagnostics.HasError() {
+		t.Fatal(created.Diagnostics)
+	}
+
+	service.update(func(s *idpConfigTestServer) {
+		s.validate = func(*directoryv1alpha.IdpConfig) error {
+			return connect.Errorf(connect.CodeInvalidArgument, "certificate expired")
+		}
+	})
+	changed := tfsdk.Plan(plan)
+	if diagnostics := changed.SetAttribute(t.Context(), path.Root("saml").AtName("metadata_url"), "https://idp.example.com/other"); diagnostics.HasError() {
+		t.Fatal(diagnostics)
+	}
+	updateResp := frameworkresource.UpdateResponse{State: created.State}
+	r.Update(t.Context(), frameworkresource.UpdateRequest{Plan: changed, State: created.State}, &updateResp)
+	if !updateResp.Diagnostics.HasError() {
+		t.Fatalf("expected the update to be rejected, got %v", updateResp.Diagnostics)
+	}
+
+	service.staleInactiveReads()
+	diagnostics := create().Diagnostics
+	if !diagnostics.HasError() || !strings.Contains(diagnostics[0].Detail(), "earlier in this run") {
+		t.Fatalf("expected the second create to be refused, got %v", diagnostics)
+	}
+	if err := service.checkApplyCount(1)(nil); err != nil {
+		t.Error(err)
+	}
+}
+
+func idpConfigResourcePlan(t *testing.T, r frameworkresource.Resource, metadataURL string) tfsdk.Plan {
+	t.Helper()
+	plan := idpConfigResourceState(t, r, false)
+	if diagnostics := plan.SetAttribute(t.Context(), path.Root("saml").AtName("metadata_url"), metadataURL); diagnostics.HasError() {
+		t.Fatal(diagnostics)
+	}
+	return tfsdk.Plan(plan)
+}
+
+// Destroying the previous object after its replacement was created, as with
+// `create_before_destroy`, must leave the replacement active even while a read
+// still reports the previous settings.
+func TestIDPConfigResourceDestroyLeavesConfigActivatedEarlierInRunActive(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	service.update(func(s *idpConfigTestServer) { s.config = existingActiveIDPConfig() })
+	previous := service.snapshot()
+	state := refreshedIDPConfigResourceState(t, configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResource()))
+
+	r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResource())
+	plan := idpConfigResourcePlan(t, r, "https://idp-b.example.com/metadata")
+	service.update(func(s *idpConfigTestServer) { s.notFoundGets = 1 })
+	createResp := frameworkresource.CreateResponse{State: tfsdk.State(plan)}
+	r.Create(t.Context(), frameworkresource.CreateRequest{Plan: plan}, &createResp)
+	if createResp.Diagnostics.HasError() {
+		t.Fatal(createResp.Diagnostics)
+	}
+
+	service.update(func(s *idpConfigTestServer) {
+		s.getHook = func(*idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+			return proto.Clone(previous).(*directoryv1alpha.IdpConfig), true
+		}
+	})
+	deleteResp := frameworkresource.DeleteResponse{State: state}
+	r.Delete(t.Context(), frameworkresource.DeleteRequest{State: state}, &deleteResp)
+	if deleteResp.Diagnostics.HasError() || len(deleteResp.Diagnostics) != 1 || deleteResp.Diagnostics[0].Summary() != "IdP Configuration Left Active" {
+		t.Fatalf("expected one IdP Configuration Left Active warning, got %v", deleteResp.Diagnostics)
+	}
+	if err := service.checkApplyCount(1)(nil); err != nil {
+		t.Error(err)
+	}
+	service.clearHooks()
+	if remote := service.snapshot(); !remote.GetActive() || remote.GetWorkforceSaml().GetMetadataUrl() != "https://idp-b.example.com/metadata" {
+		t.Errorf("expected the replacement to stay active, got %v", remote)
+	}
+}
+
+// An update that reads its configuration as absent must leave it known to
+// exist, so a create in the same run does not overwrite it.
+func TestIDPConfigResourceRefusesCreateAfterUpdateReadsConfigAbsent(t *testing.T) {
+	service, server := startIDPConfigTestServer(t)
+	service.update(func(s *idpConfigTestServer) {
+		s.config = existingActiveIDPConfig()
+		s.config.GetWorkforceSaml().SamlGroupSyncEnabled = true
+	})
+	state := refreshedIDPConfigResourceState(t, configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResource()))
+	previous := service.snapshot()
+	service.update(func(s *idpConfigTestServer) {
+		s.readHook = func(*idpConfigTestServer) (*directoryv1alpha.IdpConfig, error) {
+			return nil, connect.Errorf(connect.CodeNotFound, "IdP configuration not found")
+		}
+	})
+
+	r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResourceWithReadBackPolicy(200*time.Millisecond, testReadBackInitialDelay, testReadBackMaxDelay))
+	updateResp := frameworkresource.UpdateResponse{State: state}
+	r.Update(t.Context(), frameworkresource.UpdateRequest{Plan: tfsdk.Plan(state), State: state}, &updateResp)
+	if !updateResp.Diagnostics.HasError() {
+		t.Fatalf("expected the update to be refused, got %v", updateResp.Diagnostics)
+	}
+
+	plan := idpConfigResourcePlan(t, r, "https://idp-b.example.com/metadata")
+	createResp := frameworkresource.CreateResponse{State: tfsdk.State(plan)}
+	r.Create(t.Context(), frameworkresource.CreateRequest{Plan: plan}, &createResp)
+	if !createResp.Diagnostics.HasError() || createResp.Diagnostics[0].Summary() != "Unable to Create IdP Configuration" {
+		t.Fatalf("expected the create to be refused, got %v", createResp.Diagnostics)
+	}
+	if err := service.checkApplyCount(0)(nil); err != nil {
+		t.Error(err)
+	}
+	if remote := service.snapshot(); !proto.Equal(remote, previous) {
+		t.Errorf("expected the configuration unchanged, got %v", remote)
+	}
+}
+
+// refreshedIDPConfigResourceState returns state as refreshing an import of
+// the remote configuration leaves it.
+func refreshedIDPConfigResourceState(t *testing.T, r frameworkresource.Resource) tfsdk.State {
+	t.Helper()
+	resp := frameworkresource.ReadResponse{State: idpConfigResourceState(t, r, true)}
+	r.Read(t.Context(), frameworkresource.ReadRequest{State: idpConfigResourceState(t, r, true)}, &resp)
+	if resp.Diagnostics.HasError() {
+		t.Fatal(resp.Diagnostics)
+	}
+	return resp.State
+}
+
+func checkCanceledError(t *testing.T, diagnostics diag.Diagnostics) {
+	t.Helper()
+	if !diagnostics.HasError() {
+		t.Fatalf("expected an error, got %v", diagnostics)
+	}
+	for _, d := range diagnostics {
+		if !strings.Contains(d.Detail(), "context canceled") || strings.Contains(d.Summary()+d.Detail(), "not_found") || strings.Contains(d.Detail(), "still active") {
+			t.Errorf("expected only a cancellation error, got %s: %s", d.Summary(), d.Detail())
+		}
+	}
+}
+
+// cancelOnSecondGet cancels the operation at the second GetIdpConfig call,
+// either while the server handles it or, unless duringRead, shortly after the
+// server answers it, while the provider waits to read again.
+func cancelOnSecondGet(duringRead bool, cancel context.CancelFunc) func() {
+	var gets atomic.Int32
+	return func() {
+		if gets.Add(1) != 2 {
+			return
+		}
+		if duringRead {
+			cancel()
+		} else {
+			time.AfterFunc(50*time.Millisecond, cancel)
+		}
+	}
+}
+
+// The acceptance tests cannot cancel an operation, so these call the
+// resource directly and cancel it while it waits for a read to confirm the
+// deactivation.
+func TestIDPConfigResourceReportsCancellationDuringDeactivation(t *testing.T) {
+	for name, duringRead := range map[string]bool{"during a read": true, "between reads": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Run("destroy confirming it", func(t *testing.T) {
+				service, server := startIDPConfigTestServer(t)
+				service.update(func(s *idpConfigTestServer) { s.config = existingActiveIDPConfig() })
+				r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResourceWithReadBackPolicy(5*time.Second, 300*time.Millisecond, 300*time.Millisecond))
+				state := refreshedIDPConfigResourceState(t, r)
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				service.update(func(s *idpConfigTestServer) {
+					s.emptyApplyResponse = true
+					s.beforeGet = cancelOnSecondGet(duringRead, cancel)
+					s.readHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, error) {
+						if s.deactivations == 0 {
+							return nil, nil
+						}
+						return nil, connect.Errorf(connect.CodeNotFound, "IdP configuration not found")
+					}
+				})
+				resp := frameworkresource.DeleteResponse{State: state}
+				r.Delete(ctx, frameworkresource.DeleteRequest{State: state}, &resp)
+				checkCanceledError(t, resp.Diagnostics)
+			})
+
+			t.Run("replacement waiting for it to become visible", func(t *testing.T) {
+				service, server := startIDPConfigTestServer(t)
+				service.update(func(s *idpConfigTestServer) { s.config = existingActiveIDPConfig() })
+				r := configuredIDPConfigResource(t, server.URL, iam.NewIDPConfigResourceWithReadBackPolicy(5*time.Second, 300*time.Millisecond, 300*time.Millisecond))
+				state := refreshedIDPConfigResourceState(t, r)
+				deleteResp := frameworkresource.DeleteResponse{State: state}
+				r.Delete(t.Context(), frameworkresource.DeleteRequest{State: state}, &deleteResp)
+				if deleteResp.Diagnostics.HasError() {
+					t.Fatal(deleteResp.Diagnostics)
+				}
+
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				service.update(func(s *idpConfigTestServer) {
+					s.getHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, bool) {
+						stale := proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+						stale.Active = true
+						return stale, true
+					}
+					s.beforeGet = cancelOnSecondGet(duringRead, cancel)
+				})
+				createResp := frameworkresource.CreateResponse{State: state}
+				r.Create(ctx, frameworkresource.CreateRequest{Plan: tfsdk.Plan(state)}, &createResp)
+				checkCanceledError(t, createResp.Diagnostics)
+				if err := service.checkApplyCount(1)(nil); err != nil {
+					t.Error(err)
+				}
+			})
+		})
+	}
 }
 
 func TestIDPConfigResourceImportOfMissingConfigFails(t *testing.T) {
@@ -2795,6 +3171,239 @@ func TestIDPConfigResourceReplacementIgnoresStaleReadOfDeactivatedConfig(t *test
 				CheckDestroy:             service.checkDeactivated,
 				Steps:                    steps,
 			})
+		})
+	}
+}
+
+func TestIDPConfigResourceReplacementWhenReadReportsConfigAbsent(t *testing.T) {
+	notFound := connect.Errorf(connect.CodeNotFound, "IdP configuration not found")
+	outsideMetadataURL := "https://console-idp.example.com/metadata"
+	// The replacement reads the configuration to plan (read 1) and to
+	// destroy it (read 2), then checks it before creating (read 3 onwards).
+	tests := map[string]struct {
+		active bool
+		read   func(s *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error)
+		// err is empty when the replacement must succeed.
+		err     string
+		applies int
+		// changedOutside is set when the configuration changed outside
+		// Terraform must be kept.
+		changedOutside bool
+		// stall, when set, is the read that the server holds past the read-back
+		// bound.
+		stall int32
+	}{
+		"wait for the deactivation is cut off after reading the configuration as absent, then reads it inactive": {
+			active: true,
+			read: func(s *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				switch read {
+				case 3:
+					stale := proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+					stale.Active = true
+					return stale, nil
+				case 4:
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			stall:   5,
+			applies: 3,
+		},
+		"wait for the deactivation keeps reading the configuration as absent and is cut off": {
+			active: true,
+			read: func(s *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				switch {
+				case read == 3:
+					stale := proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+					stale.Active = true
+					return stale, nil
+				case read > 3:
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			stall:   5,
+			err:     `(?s)Unable to Create IdP Configuration.*does\s+not\s+exist.*did\s+not\s+apply\s+any\s+changes`,
+			applies: 2,
+		},
+		"wait for the deactivation keeps reading the configuration as active and is cut off": {
+			active: true,
+			read: func(s *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				if read >= 3 {
+					stale := proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+					stale.Active = true
+					return stale, nil
+				}
+				return nil, nil
+			},
+			stall:   5,
+			err:     `(?s)IdP Configuration Already Exists.*still\s+reports\s+the\s+configuration\s+as\s+active`,
+			applies: 2,
+		},
+		"destroy is cut off after reading the configuration as absent and then fails to read it": {
+			active: true,
+			read: func(_ *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				switch {
+				case read == 4:
+					return nil, connect.Errorf(connect.CodeAborted, "transient read failure")
+				case read >= 2:
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			stall:   3,
+			err:     `transient read failure`,
+			applies: 1,
+		},
+		"existence check reads the active configuration as absent": {
+			active: true,
+			read: func(_ *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				if read == 3 {
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			applies: 3,
+		},
+		"existence check reads the configuration as absent twice": {
+			active: true,
+			read: func(_ *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				if read == 3 || read == 4 {
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			applies: 3,
+		},
+		"wait for the deactivation reads the configuration as absent": {
+			active: true,
+			read: func(s *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				switch read {
+				case 3:
+					stale := proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+					stale.Active = true
+					return stale, nil
+				case 4:
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			applies: 3,
+		},
+		"wait for the deactivation keeps reading the configuration as absent": {
+			active: true,
+			read: func(s *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				switch {
+				case read == 3:
+					stale := proto.Clone(s.config).(*directoryv1alpha.IdpConfig)
+					stale.Active = true
+					return stale, nil
+				case read > 3:
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			err:     `(?s)Unable to Create IdP Configuration.*does\s+not\s+exist.*did\s+not\s+apply\s+any\s+changes`,
+			applies: 2,
+		},
+		"destroy and existence check read the configuration as absent": {
+			active: true,
+			read: func(_ *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				if read >= 2 {
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			err:     `(?s)Unable to Create IdP Configuration.*does\s+not\s+exist.*read\s+or\s+applied\s+it\s+earlier\s+in\s+this\s+run.*did\s+not\s+apply\s+any\s+changes`,
+			applies: 1,
+		},
+		"existence check reads the inactive configuration as absent": {
+			read: func(_ *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				if read == 3 {
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			applies: 2,
+		},
+		"configuration changed outside Terraform reads as absent": {
+			active: true,
+			read: func(s *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				switch read {
+				case 2:
+					s.config.GetWorkforceSaml().MetadataUrl = outsideMetadataURL
+				case 3:
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			err:            `(?s)IdP Configuration Already Exists.*will\s+not\s+overwrite\s+live\s+single\s+sign-on`,
+			applies:        1,
+			changedOutside: true,
+		},
+		"configuration keeps reading as absent": {
+			active: true,
+			read: func(_ *idpConfigTestServer, read int) (*directoryv1alpha.IdpConfig, error) {
+				if read >= 3 {
+					return nil, notFound
+				}
+				return nil, nil
+			},
+			err:     `(?s)Unable to Create IdP Configuration.*does\s+not\s+exist.*read\s+or\s+applied\s+it\s+earlier\s+in\s+this\s+run.*did\s+not\s+apply\s+any\s+changes`,
+			applies: 2,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			config := idpConfig(server.URL, samlBody(test.active, `
+    metadata_url = "https://idp.example.com/metadata"`))
+			replace := tfresource.TestStep{
+				PreConfig: func() {
+					service.update(func(s *idpConfigTestServer) {
+						s.config.GetWorkforceSaml().SamlGroupSyncEnabled = true
+						reads := 0
+						s.readHook = func(s *idpConfigTestServer) (*directoryv1alpha.IdpConfig, error) {
+							reads++
+							return test.read(s, reads)
+						}
+						var gets atomic.Int32
+						s.beforeGet = func() {
+							if gets.Add(1) == test.stall {
+								time.Sleep(time.Second)
+							}
+						}
+					})
+				},
+				Taint:  []string{idpConfigResourceAddress},
+				Config: config,
+				ConfigPlanChecks: tfresource.ConfigPlanChecks{PreApply: []plancheck.PlanCheck{
+					plancheck.ExpectResourceAction(idpConfigResourceAddress, plancheck.ResourceActionDestroyBeforeCreate),
+				}},
+			}
+			checks := []tfresource.TestCheckFunc{service.checkSAMLGroupSyncEnabled(true), service.checkApplyCount(test.applies)}
+			if test.err == "" {
+				replace.Check = tfresource.ComposeAggregateTestCheckFunc(checks...)
+			} else {
+				replace.ExpectError = regexp.MustCompile(test.err)
+			}
+			// A failed replacement leaves the resource in state only when
+			// destroying it failed, and the destroy that ends the test then
+			// reads the configuration as absent.
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: idpConfigProviderFactories(300 * time.Millisecond),
+				Steps:                    []tfresource.TestStep{{Config: config}, replace},
+			})
+			if test.err != "" {
+				for _, check := range checks {
+					if err := check(nil); err != nil {
+						t.Error(err)
+					}
+				}
+				if remote := service.snapshot(); test.changedOutside && (!remote.GetActive() || remote.GetWorkforceSaml().GetMetadataUrl() != outsideMetadataURL) {
+					t.Errorf("expected the active configuration changed outside Terraform to be kept, got %v", remote)
+				}
+			}
 		})
 	}
 }

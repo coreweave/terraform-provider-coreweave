@@ -113,7 +113,7 @@ func (r *IDPConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 	resp.Schema = schema.Schema{
 		MarkdownDescription: iamPrivateBetaBanner + "\n\nApplies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in `saml`. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state. If the remote configuration still matches but Terraform cannot deactivate it without rewriting its settings, because it stores manual provisioning settings alongside a metadata URL, or the API rejects the deactivation, for example because the IdP security certificate has expired, destroying fails and keeps the resource in state. For the same reason, an update that keeps `saml.metadata_url` fails without changing a configuration that stores manual provisioning settings alongside its metadata URL." +
 			"\n\nCreating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten. Right after a configuration is deactivated, the API can briefly still report it as active, so creating this resource in the next Terraform run can fail until it catches up. When Terraform replaces this resource, it waits up to 30 seconds for the deactivation it just made to become visible, and if the configuration is still active then, for example because it was reactivated outside Terraform, creating the replacement fails without changing it. Creating this resource also fails if Terraform activated the organization's configuration earlier in the same run for another resource instance, even before the API reports it as active." +
-			"\n\nDo not use `create_before_destroy` with this resource, because each organization has a single IdP configuration. If the existing configuration is active, the replacement fails to create. If it is inactive, the replacement is applied and destroying the previous object leaves it active with a warning." +
+			"\n\nDo not use `create_before_destroy` with this resource, because each organization has a single IdP configuration. If the existing configuration is active, the replacement can fail to create. If it is inactive, the replacement is applied and destroying the previous object leaves it active with a warning." +
 			"\n\n`saml.idp_security_certificate` ignores PEM formatting, such as line endings, line wrapping, indentation, and blank lines, and the other `saml` string attributes ignore only surrounding whitespace, when comparing configured values with values returned by the API, so the API reformatting a value does not cause a difference. Terraform still compares the configuration with the values in state exactly, so changing only the formatting of a configured value, or importing a configuration formatted differently from yours, plans an update that sends equivalent settings.",
 		Attributes: map[string]schema.Attribute{
 			"organization_id": schema.StringAttribute{
@@ -400,28 +400,34 @@ func (m *IDPConfigResourceModel) applyRequest(name string, active, samlGroupSync
 }
 
 func (r *IDPConfigResource) get(ctx context.Context, name string) (*directoryv1alpha.IdpConfig, error) {
-	return r.client.Directory.GetIdpConfig(ctx, &directoryv1alpha.GetIdpConfigRequest{Name: name})
+	config, err := r.client.Directory.GetIdpConfig(ctx, &directoryv1alpha.GetIdpConfigRequest{Name: name})
+	if err == nil && config.GetName() == name {
+		r.writes().observe(name)
+	}
+	return config, err
 }
 
-// getManaged reads a configuration in state. While the read reports it absent,
-// it retries within the read-back policy, because GetIdpConfig reads from a
-// replica that can trail the first write of a configuration. It returns
-// NotFound only when the configuration still reads as absent once the policy
-// runs out, never when ctx ends first.
+// getManaged reads a configuration known to exist, such as one in state.
+// While the read reports it absent, it retries within the read-back policy,
+// because GetIdpConfig reads from a replica that can trail the first write of
+// a configuration. It returns NotFound only when the last read reported the
+// configuration absent, never when that read failed otherwise or ctx ended
+// first.
 func (r *IDPConfigResource) getManaged(ctx context.Context, name string) (*directoryv1alpha.IdpConfig, error) {
-	var absent error
+	r.writes().observe(name)
+	absent := false
 	config, err := readBackCreated(ctx, r.readBackPolicy, "IdP configuration", func(readCtx context.Context) (*directoryv1alpha.IdpConfig, error) {
 		config, err := r.get(readCtx, name)
-		switch {
-		case coreweave.IsNotFoundError(err):
-			absent = err
-		case err != nil && absent != nil && readCtx.Err() != nil:
-			// The policy ran out during a read that followed reads reporting
-			// the configuration absent.
-			return nil, absent
+		if err == nil || readCtx.Err() == nil {
+			absent = coreweave.IsNotFoundError(err)
 		}
 		return config, err
 	})
+	if err != nil && absent && ctx.Err() == nil && !coreweave.IsNotFoundError(err) {
+		// The policy ran out during a read that followed reads reporting the
+		// configuration absent, so one read without that bound decides.
+		config, err = r.get(ctx, name)
+	}
 	if err != nil && ctx.Err() != nil {
 		return nil, fmt.Errorf("reading IdP configuration %q: %w", name, ctx.Err())
 	}
@@ -438,11 +444,11 @@ func (r *IDPConfigResource) getManaged(ctx context.Context, name string) (*direc
 func (r *IDPConfigResource) apply(ctx context.Context, data *IDPConfigResourceModel, name string, samlGroupSyncEnabled bool, kind idpConfigWriteKind) (applied bool, observed *directoryv1alpha.IdpConfig, err error) {
 	request := data.applyRequest(name, data.Active.ValueBool(), samlGroupSyncEnabled)
 	writes := r.writes()
-	writes.forget(name)
 	config, err := r.client.Directory.ApplyIdpConfig(ctx, request)
 	if err != nil {
 		return false, nil, err
 	}
+	writes.forget(name)
 	responseErr := data.setFromApplied(config, request.GetIdpConfig())
 	if responseErr == nil {
 		writes.record(request.GetIdpConfig(), kind)
@@ -473,6 +479,10 @@ func (r *IDPConfigResource) apply(ctx context.Context, data *IDPConfigResourceMo
 type idpConfigWrites struct {
 	mu   sync.Mutex
 	last map[string]idpConfigWrite
+	// existing holds the names of configurations that a read reported or
+	// that ApplyIdpConfig accepted. The API cannot delete a configuration, so
+	// a later read that reports one absent trails those.
+	existing map[string]bool
 }
 
 // idpConfigWriteKind names the operation that applied a recorded write.
@@ -496,13 +506,14 @@ type idpConfigWritesKey struct{}
 
 func (r *IDPConfigResource) writes() *idpConfigWrites {
 	value := r.client.InstanceState(idpConfigWritesKey{}, func() any {
-		return &idpConfigWrites{last: map[string]idpConfigWrite{}}
+		return &idpConfigWrites{last: map[string]idpConfigWrite{}, existing: map[string]bool{}}
 	})
 	writes, _ := value.(*idpConfigWrites)
 	return writes
 }
 
-// forget runs before every apply, whose outcome is unknown until confirmed.
+// forget runs once the API accepts an apply, whose outcome is unknown until
+// confirmed.
 func (w *idpConfigWrites) forget(name string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -513,6 +524,20 @@ func (w *idpConfigWrites) record(config *directoryv1alpha.IdpConfig, kind idpCon
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.last[config.GetName()] = idpConfigWrite{config: proto.Clone(config).(*directoryv1alpha.IdpConfig), kind: kind}
+	w.existing[config.GetName()] = true
+}
+
+func (w *idpConfigWrites) observe(name string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.existing[name] = true
+}
+
+// exists reports whether this provider instance has seen name exist.
+func (w *idpConfigWrites) exists(name string) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.existing[name]
 }
 
 func (w *idpConfigWrites) lookup(name string) (idpConfigWrite, bool) {
@@ -552,13 +577,6 @@ func (w *idpConfigWrites) appliedActive(name string) bool {
 	return ok && write.kind != idpConfigDeactivated && write.config.GetActive()
 }
 
-// created reports whether remote is the configuration that Create in this
-// provider instance applied last for its name.
-func (w *idpConfigWrites) created(remote *directoryv1alpha.IdpConfig) bool {
-	write, ok := w.lookup(remote.GetName())
-	return ok && write.kind == idpConfigCreated && checkApplied(remote, write.config) == nil
-}
-
 var idpConfigLocks sync.Map
 
 // lockIDPConfig serializes operations on an organization's singleton IdP
@@ -576,7 +594,27 @@ func lockIDPConfig(name string) (unlock func()) {
 // including the one left by destroying this resource, may be overwritten. It
 // returns the configuration to overwrite, if any.
 func (r *IDPConfigResource) ensureCreatable(ctx context.Context, organizationID, name string, diagnostics *diag.Diagnostics) (*directoryv1alpha.IdpConfig, bool) {
+	writes := r.writes()
+	exists := writes.exists(name)
 	existing, err := r.get(ctx, name)
+	// The read can trail an earlier apply in this run, so whatever it
+	// reports, the configuration that apply activated stays.
+	if writes.appliedActive(name) {
+		diagnostics.AddError(
+			"IdP Configuration Already Exists",
+			fmt.Sprintf("Terraform applied an active IdP configuration for organization %q earlier in this run, for another resource instance, and will not overwrite it, even though the Directory API may not report it as active yet. Each organization has a single IdP configuration, so manage it with one `coreweave_iam_idp_config` resource. Terraform did not apply any changes.", organizationID),
+		)
+		return nil, false
+	}
+	if coreweave.IsNotFoundError(err) && exists {
+		// Replacing this resource reads or deactivates the configuration just
+		// before this read.
+		existing, err = r.getManaged(ctx, name)
+		if coreweave.IsNotFoundError(err) {
+			addIDPConfigAbsentError(name, diagnostics)
+			return nil, false
+		}
+	}
 	if err != nil && !coreweave.IsNotFoundError(err) {
 		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return nil, false
@@ -588,20 +626,11 @@ func (r *IDPConfigResource) ensureCreatable(ctx context.Context, organizationID,
 		}
 	}
 	if !existing.GetActive() {
-		// A read that trails an earlier apply in this run can report the
-		// configuration that apply activated as absent or inactive.
-		if r.writes().appliedActive(name) {
-			diagnostics.AddError(
-				"IdP Configuration Already Exists",
-				fmt.Sprintf("Terraform applied an active IdP configuration for organization %q earlier in this run, for another resource instance, and will not overwrite it, even though the Directory API does not report it as active yet. Each organization has a single IdP configuration, so manage it with one `coreweave_iam_idp_config` resource. Terraform did not apply any changes.", organizationID),
-			)
-			return nil, false
-		}
 		return existing, true
 	}
 	// Replacing this resource deactivates the configuration just before this
 	// read, which can still report it as active.
-	if r.writes().deactivationPending(existing) {
+	if writes.deactivationPending(existing) {
 		return r.awaitDeactivation(ctx, organizationID, name, diagnostics)
 	}
 	addIDPConfigExistsError(organizationID, name, diagnostics)
@@ -615,19 +644,25 @@ func addIDPConfigExistsError(organizationID, name string, diagnostics *diag.Diag
 	)
 }
 
+func addIDPConfigAbsentError(name string, diagnostics *diag.Diagnostics) {
+	diagnostics.AddError(
+		"Unable to Create IdP Configuration",
+		fmt.Sprintf("The Directory API reported that IdP configuration %q does not exist, although Terraform read or applied it earlier in this run and the API cannot delete it, so the read most likely trails a recent change. Applying the configuration without its current settings could take over live single sign-on settings or erase settings Terraform does not manage, so Terraform did not apply any changes. Wait until the API reports the configuration, for example in the CoreWeave console, then import it with `terraform import <resource-address> %s` (or an `import` block with that ID) and apply. Retrying the apply before the API reports the configuration can overwrite its settings.", name, name),
+	)
+}
+
 var errIDPConfigReactivated = errors.New("the IdP configuration is active with other settings")
 
 // awaitDeactivation rereads name, which Delete in this provider instance
 // deactivated but a read still reports as active with the same settings,
-// until a read reports it inactive or absent. It never proceeds on a read that
-// reports it active. It returns the configuration to overwrite, if any.
+// until a read reports it inactive. It never proceeds on a read that reports
+// it active or absent. It returns the configuration to overwrite.
 func (r *IDPConfigResource) awaitDeactivation(ctx context.Context, organizationID, name string, diagnostics *diag.Diagnostics) (*directoryv1alpha.IdpConfig, bool) {
 	writes := r.writes()
-	config, err := readBackCreated(ctx, r.readBackPolicy, "IdP configuration deactivation", func(readCtx context.Context) (*directoryv1alpha.IdpConfig, error) {
-		config, err := r.get(readCtx, name)
-		if coreweave.IsNotFoundError(err) {
-			return nil, nil
-		}
+	// absent and active report what the last read that completed reported.
+	var absent, active bool
+	check := func(config *directoryv1alpha.IdpConfig, err error) (*directoryv1alpha.IdpConfig, error) {
+		absent, active = coreweave.IsNotFoundError(err), false
 		if err != nil {
 			return nil, err
 		}
@@ -638,19 +673,38 @@ func (r *IDPConfigResource) awaitDeactivation(ctx context.Context, organizationI
 		case !config.GetActive():
 			return config, nil
 		case writes.deactivationPending(config):
+			active = true
 			// readBackCreated retries only NotFound.
 			return nil, connect.NewError(connect.CodeNotFound, "the IdP configuration is still active")
 		default:
 			return nil, errIDPConfigReactivated
 		}
+	}
+	interrupted := false
+	config, err := readBackCreated(ctx, r.readBackPolicy, "IdP configuration deactivation", func(readCtx context.Context) (*directoryv1alpha.IdpConfig, error) {
+		config, err := r.get(readCtx, name)
+		interrupted = err != nil && readCtx.Err() != nil
+		if interrupted {
+			return nil, err
+		}
+		return check(config, err)
 	})
+	if err != nil && interrupted && ctx.Err() == nil {
+		// The policy ran out during a read, so one read without that bound
+		// decides.
+		config, err = check(r.get(ctx, name))
+	}
 	var apiErr *connect.Error
 	switch {
 	case err == nil:
 		return config, true
 	case errors.Is(err, errIDPConfigReactivated):
 		addIDPConfigExistsError(organizationID, name, diagnostics)
-	case ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+	case ctx.Err() != nil:
+		coreweave.HandleAPIError(ctx, fmt.Errorf("waiting for the deactivation of IdP configuration %q: %w", name, ctx.Err()), diagnostics)
+	case absent:
+		addIDPConfigAbsentError(name, diagnostics)
+	case active:
 		diagnostics.AddError(
 			"IdP Configuration Already Exists",
 			fmt.Sprintf("Organization %q has an active IdP configuration. Terraform deactivated it earlier in this run, for example to replace this resource, and waited %s for the deactivation to become visible, but the Directory API still reports the configuration as active, so it may have been reactivated outside Terraform. Terraform did not change it. To manage the active configuration, import it with `terraform import <resource-address> %s` (or an `import` block with that ID) and then apply. To replace it, deactivate it and retry the apply.", organizationID, r.readBackPolicy.timeout, name),
@@ -746,9 +800,16 @@ func (r *IDPConfigResource) Read(ctx context.Context, req resource.ReadRequest, 
 		coreweave.HandleAPIError(ctx, err, &resp.Diagnostics)
 		return
 	}
+	wasActive := data.Active.ValueBool()
 	if err := data.setFromProto(config, name); err != nil {
 		resp.Diagnostics.AddError("Unexpected API Response", err.Error())
 		return
+	}
+	if wasActive && !config.GetActive() {
+		resp.Diagnostics.AddWarning(
+			"IdP Configuration Reported Inactive",
+			fmt.Sprintf("The Directory API reported IdP configuration %q for organization %q as inactive, although Terraform state had it active, so Terraform recorded it as inactive. If it was deactivated outside Terraform, no action is needed. The read may also trail a recent change, and the configuration may still be active. Destroying this resource does not deactivate a configuration recorded as inactive, so if single sign-on should be disabled, check it, for example in the CoreWeave console.", name, data.OrganizationID.ValueString()),
+		)
 	}
 	resp.Diagnostics.Append(resp.State.Set(ctx, &data)...)
 }
@@ -761,6 +822,7 @@ func (r *IDPConfigResource) Update(ctx context.Context, req resource.UpdateReque
 	}
 	name := idpConfigName(data.OrganizationID.ValueString())
 	defer lockIDPConfig(name)()
+	r.writes().observe(name)
 	remote, err := r.get(ctx, name)
 	if coreweave.IsNotFoundError(err) {
 		// The Directory API cannot delete a configuration, so a configuration
@@ -825,12 +887,20 @@ func (r *IDPConfigResource) Delete(ctx context.Context, req resource.DeleteReque
 		return
 	}
 	if !remote.GetActive() {
+		if data.Active.ValueBool() {
+			resp.Diagnostics.AddWarning(
+				"IdP Configuration Not Active",
+				fmt.Sprintf("The Directory API reported IdP configuration %q for organization %q as inactive, although Terraform state has it active, so Terraform removed it from state without deactivating it. If it was deactivated outside Terraform, no action is needed. The read may also trail a recent change, and the configuration may still be active. If it is and single sign-on should be disabled, deactivate it outside Terraform, for example in the CoreWeave console, or import it with `terraform import <resource-address> %s` and destroy it again.", name, data.OrganizationID.ValueString(), name),
+			)
+		}
 		return
 	}
-	if r.writes().created(remote) {
+	// The read can trail an apply earlier in this run, so whatever settings it
+	// reports, the configuration that apply activated stays.
+	if r.writes().appliedActive(name) {
 		resp.Diagnostics.AddWarning(
 			"IdP Configuration Left Active",
-			fmt.Sprintf("Terraform removed %q from state without deactivating it because the active remote configuration is the one Terraform applied earlier in this run for another resource instance, for example the replacement created with `create_before_destroy`, which deactivating it would disable. Deactivate it outside Terraform if single sign-on should be disabled.", name),
+			fmt.Sprintf("Terraform removed %q from state without deactivating it because Terraform applied an active IdP configuration for the organization earlier in this run, for another resource instance, for example the replacement created with `create_before_destroy`, which deactivating it would disable. Deactivate it outside Terraform if single sign-on should be disabled.", name),
 		)
 		return
 	}
@@ -917,7 +987,6 @@ func deactivationRefusal(remote *directoryv1alpha.IdpConfig, deactivation *IDPCo
 func (r *IDPConfigResource) deactivate(ctx context.Context, request *directoryv1alpha.ApplyIdpConfigRequest, diagnostics *diag.Diagnostics) {
 	name := request.GetIdpConfig().GetName()
 	writes := r.writes()
-	writes.forget(name)
 	config, err := r.client.Directory.ApplyIdpConfig(ctx, request)
 	if err != nil {
 		var apiErr *connect.Error
@@ -928,6 +997,7 @@ func (r *IDPConfigResource) deactivate(ctx context.Context, request *directoryv1
 		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return
 	}
+	writes.forget(name)
 	// proto3 reports a missing active field as false, so only a configuration
 	// echoing the full deactivated settings confirms it, and a read reporting
 	// it absent may come from a replica that trails the write.
@@ -943,11 +1013,14 @@ func (r *IDPConfigResource) deactivate(ctx context.Context, request *directoryv1
 		// remains unconfirmed, whether the final read reports NotFound or is
 		// canceled by that window. Parent cancellation and unrelated API errors
 		// retain their normal diagnostics.
-		if ctx.Err() == nil && (coreweave.IsNotFoundError(err) || errors.Is(err, context.DeadlineExceeded)) {
+		switch {
+		case ctx.Err() != nil:
+			coreweave.HandleAPIError(ctx, fmt.Errorf("confirming the deactivation of IdP configuration %q: %w", name, ctx.Err()), diagnostics)
+		case coreweave.IsNotFoundError(err) || errors.Is(err, context.DeadlineExceeded):
 			diagnostics.AddError("Unable to Deactivate IdP Configuration", "The Directory API accepted the deactivation request, but Terraform could not confirm that the IdP configuration became inactive. Terraform retained the resource in state so the operation can be retried.")
-			return
+		default:
+			coreweave.HandleAPIError(ctx, err, diagnostics)
 		}
-		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return
 	}
 	if checkApplied(confirmed, request.GetIdpConfig()) != nil {
