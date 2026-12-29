@@ -938,11 +938,19 @@ func (r *IDPConfigResource) deactivate(ctx context.Context, request *directoryv1
 	confirmed, err := readBackCreated(ctx, r.readBackPolicy, "IdP configuration", func(readCtx context.Context) (*directoryv1alpha.IdpConfig, error) {
 		return r.get(readCtx, name)
 	})
-	if err != nil && !coreweave.IsNotFoundError(err) {
+	if err != nil {
+		// Expiry of the bounded confirmation window means the accepted write
+		// remains unconfirmed, whether the final read reports NotFound or is
+		// canceled by that window. Parent cancellation and unrelated API errors
+		// retain their normal diagnostics.
+		if ctx.Err() == nil && (coreweave.IsNotFoundError(err) || errors.Is(err, context.DeadlineExceeded)) {
+			diagnostics.AddError("Unable to Deactivate IdP Configuration", "The Directory API accepted the deactivation request, but Terraform could not confirm that the IdP configuration became inactive. Terraform retained the resource in state so the operation can be retried.")
+			return
+		}
 		coreweave.HandleAPIError(ctx, err, diagnostics)
 		return
 	}
-	if err != nil || checkApplied(confirmed, request.GetIdpConfig()) != nil {
+	if checkApplied(confirmed, request.GetIdpConfig()) != nil {
 		diagnostics.AddError("Unable to Deactivate IdP Configuration", "The Directory API accepted the deactivation request, but Terraform could not confirm that the IdP configuration became inactive. Terraform retained the resource in state so the operation can be retried.")
 		return
 	}
