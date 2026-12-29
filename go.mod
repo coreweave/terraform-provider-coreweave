@@ -6,8 +6,8 @@ require (
 	buf.build/gen/go/bufbuild/protovalidate/protocolbuffers/go v1.36.12-20261204210525-474a40234d2e.2
 	buf.build/gen/go/coreweave/cks/connectrpc/go/v2 v2.2.0-20261222213748-dc3ab9eda140.1
 	buf.build/gen/go/coreweave/cks/protocolbuffers/go v1.36.12-20261222213748-dc3ab9eda140.2
-	buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.2.0-20261208020307-30f640cc827e.1
-	buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261208020307-30f640cc827e.2
+	buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.2.0-20261229211335-d2bf5ae9a06a.1
+	buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261229211335-d2bf5ae9a06a.2
 	buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.2.0-20261124024427-355d7e3413c0.1
 	buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20261124024427-355d7e3413c0.2
 	buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261229042552-a77b659630d8.1
