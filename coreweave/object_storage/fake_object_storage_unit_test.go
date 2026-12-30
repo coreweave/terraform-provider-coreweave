@@ -152,7 +152,11 @@ func TestFakeObjectStorageStoresLifecycleConfiguration(t *testing.T) {
 	}
 
 	want := []string{opCreateBucket, opGetBucketLifecycleConfiguration, opPutBucketLifecycleConfiguration}
-	for i, request := range fake.requests()[:len(want)] {
+	requests := fake.requests()
+	if len(requests) < len(want) {
+		t.Fatalf("recorded requests = %d, want at least %d", len(requests), len(want))
+	}
+	for i, request := range requests[:len(want)] {
 		if request.Operation != want[i] {
 			t.Errorf("request %d was recorded as %q, want %q", i, request.Operation, want[i])
 		}
