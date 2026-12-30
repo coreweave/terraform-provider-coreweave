@@ -1,0 +1,212 @@
+package objectstorage_test
+
+import (
+	"encoding/xml"
+	"fmt"
+	"net/http"
+	"reflect"
+	"slices"
+	"testing"
+
+	objectstorage "github.com/coreweave/terraform-provider-coreweave/coreweave/object_storage"
+	"github.com/coreweave/terraform-provider-coreweave/internal/testutil"
+	"github.com/hashicorp/terraform-plugin-framework/types"
+	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
+	"github.com/hashicorp/terraform-plugin-testing/plancheck"
+	"github.com/hashicorp/terraform-plugin-testing/terraform"
+)
+
+const (
+	lifecycleConfigTestBucket         = "tf-acc-objs-bucket-lifecycle-config"
+	lifecycleConfigTestResource       = "coreweave_object_storage_bucket_lifecycle_configuration.test"
+	lifecycleConfigTestBucketResource = "coreweave_object_storage_bucket.test_bucket"
+
+	// lifecycleRuleEnabled is the status of a lifecycle rule that S3 applies.
+	lifecycleRuleEnabled = "Enabled"
+)
+
+// sentLifecycleRule is the part of a lifecycle rule these tests read from an
+// S3 lifecycle configuration document. A pointer is nil when the document
+// leaves the element out.
+type sentLifecycleRule struct {
+	ID                 string  `xml:"ID"`
+	Status             string  `xml:"Status"`
+	FilterPrefix       *string `xml:"Filter>Prefix"`
+	ExpirationDays     *int32  `xml:"Expiration>Days"`
+	AbortUploadsInDays *int32  `xml:"AbortIncompleteMultipartUpload>DaysAfterInitiation"`
+}
+
+// parseLifecycleRules reads the rules of an S3 lifecycle configuration
+// document, in document order.
+func parseLifecycleRules(document string) ([]sentLifecycleRule, error) {
+	var configuration struct {
+		XMLName xml.Name            `xml:"LifecycleConfiguration"`
+		Rules   []sentLifecycleRule `xml:"Rule"`
+	}
+	if err := xml.Unmarshal([]byte(document), &configuration); err != nil {
+		return nil, fmt.Errorf("lifecycle configuration %q is not XML: %w", document, err)
+	}
+
+	return configuration.Rules, nil
+}
+
+// TestObjectStorageBucketLifecycleConfigurationLifecycle runs a bucket
+// lifecycle configuration through Terraform against the local S3 fake.
+//
+// Propagation delays stay covered by
+// resource_bucket_lifecycle_inventory_convergence_unit_test.go, and readback
+// timeouts by resource_bucket_convergence_boundary_unit_test.go.
+func TestObjectStorageBucketLifecycleConfigurationLifecycle(t *testing.T) {
+	fake := newFakeObjectStorage(t, testutil.AcceptanceTestZone)
+
+	// steps tracks the requests of the current step, so a step's checks
+	// count only its own requests.
+	steps := &fakeS3Steps{fake: fake}
+	// checkStepRequests checks the PutBucketLifecycleConfiguration requests
+	// the current step sent, and that the fake stores rules after it. Every
+	// write must address the bucket, carry exactly rules and succeed.
+	checkStepRequests := func(rules []sentLifecycleRule, wantPuts int) resource.TestCheckFunc {
+		return func(_ *terraform.State) error {
+			puts := 0
+			for _, request := range steps.requests() {
+				if request.Operation != opPutBucketLifecycleConfiguration {
+					continue
+				}
+				puts++
+				if request.Bucket != lifecycleConfigTestBucket {
+					return fmt.Errorf("PutBucketLifecycleConfiguration addressed bucket %q, want %q", request.Bucket, lifecycleConfigTestBucket)
+				}
+				sent, err := parseLifecycleRules(request.Body)
+				if err != nil {
+					return fmt.Errorf("PutBucketLifecycleConfiguration body: %w", err)
+				}
+				if !reflect.DeepEqual(sent, rules) {
+					return fmt.Errorf("PutBucketLifecycleConfiguration sent the rules in %q, want %s", request.Body, describeLifecycleRules(rules))
+				}
+				if request.Status != http.StatusOK {
+					return fmt.Errorf("PutBucketLifecycleConfiguration returned %d, want %d", request.Status, http.StatusOK)
+				}
+			}
+			if puts != wantPuts {
+				return fmt.Errorf("PutBucketLifecycleConfiguration requests in this step = %d, want %d", puts, wantPuts)
+			}
+
+			stored, exists := fake.bucket(lifecycleConfigTestBucket)
+			if !exists {
+				return fmt.Errorf("bucket %q is missing from the fake", lifecycleConfigTestBucket)
+			}
+			storedRules, err := parseLifecycleRules(stored.lifecycle)
+			if err != nil {
+				return fmt.Errorf("stored lifecycle configuration: %w", err)
+			}
+			if !reflect.DeepEqual(storedRules, rules) {
+				return fmt.Errorf("stored lifecycle configuration = %q, want %s", stored.lifecycle, describeLifecycleRules(rules))
+			}
+			return nil
+		}
+	}
+	// lifecycleStep applies lifecycle rules. createLifecycleTestStep renders
+	// the bucket and its lifecycle configuration, and checks every rule in
+	// state.
+	bucket := objectstorage.BucketResourceModel{
+		Name: types.StringValue(lifecycleConfigTestBucket),
+		Zone: types.StringValue(testutil.AcceptanceTestZone),
+		Tags: types.MapNull(types.StringType),
+	}
+	lifecycleStep := func(name string, rules []objectstorage.LifecycleRuleModel, planChecks []plancheck.PlanCheck, checks ...resource.TestCheckFunc) resource.TestStep {
+		return steps.inStep(createLifecycleTestStep(t.Context(), t, lifecycleTestConfig{
+			name:         name,
+			resourceName: "test",
+			bucket:       bucket,
+			rules:        rules,
+			configPlanChecks: resource.ConfigPlanChecks{
+				PreApply: planChecks,
+			},
+		}), nil, checks...)
+	}
+	// expectActions expects the plan to hold these actions for the lifecycle
+	// configuration and for its bucket.
+	expectActions := func(lifecycle, bucket plancheck.ResourceActionType) []plancheck.PlanCheck {
+		return []plancheck.PlanCheck{
+			plancheck.ExpectResourceAction(lifecycleConfigTestResource, lifecycle),
+			plancheck.ExpectResourceAction(lifecycleConfigTestBucketResource, bucket),
+		}
+	}
+
+	// The two rules differ in ID, filter and action, so a check can tell
+	// which of them a document holds.
+	expireLogs := objectstorage.LifecycleRuleModel{
+		ID:         types.StringValue("expire-logs"),
+		Status:     types.StringValue(lifecycleRuleEnabled),
+		Filter:     &objectstorage.FilterModel{Prefix: types.StringValue("logs/")},
+		Expiration: &objectstorage.ExpirationModel{Days: types.Int32Value(30)},
+	}
+	abortUploads := objectstorage.LifecycleRuleModel{
+		ID:                       types.StringValue("abort-uploads"),
+		Status:                   types.StringValue(lifecycleRuleEnabled),
+		Filter:                   &objectstorage.FilterModel{Prefix: types.StringValue("uploads/")},
+		AbortIncompleteMultipart: &objectstorage.AbortIncompleteMultipartModel{DaysAfterInitiation: types.Int32Value(7)},
+	}
+	// expireArchivedLogs is expireLogs with another filter and another
+	// expiration action.
+	expireArchivedLogs := objectstorage.LifecycleRuleModel{
+		ID:         types.StringValue("expire-logs"),
+		Status:     types.StringValue(lifecycleRuleEnabled),
+		Filter:     &objectstorage.FilterModel{Prefix: types.StringValue("logs/archive/")},
+		Expiration: &objectstorage.ExpirationModel{Days: types.Int32Value(60)},
+	}
+
+	sentExpireLogs := sentLifecycleRule{ID: "expire-logs", Status: lifecycleRuleEnabled, FilterPrefix: new("logs/"), ExpirationDays: new(int32(30))}
+	sentAbortUploads := sentLifecycleRule{ID: "abort-uploads", Status: lifecycleRuleEnabled, FilterPrefix: new("uploads/"), AbortUploadsInDays: new(int32(7))}
+	sentExpireArchivedLogs := sentLifecycleRule{ID: "expire-logs", Status: lifecycleRuleEnabled, FilterPrefix: new("logs/archive/"), ExpirationDays: new(int32(60))}
+
+	resource.UnitTest(t, resource.TestCase{
+		ProtoV6ProviderFactories: localTestProviderFactories(t),
+		Steps: []resource.TestStep{
+			lifecycleStep("apply two rules", []objectstorage.LifecycleRuleModel{expireLogs, abortUploads},
+				expectActions(plancheck.ResourceActionCreate, plancheck.ResourceActionCreate),
+				checkStepRequests([]sentLifecycleRule{sentExpireLogs, sentAbortUploads}, 1),
+			),
+			// One write replaces the whole configuration: it carries the
+			// changed rule and leaves the removed rule out.
+			lifecycleStep("change one rule and remove the other", []objectstorage.LifecycleRuleModel{expireArchivedLogs},
+				expectActions(plancheck.ResourceActionUpdate, plancheck.ResourceActionNoop),
+				checkStepRequests([]sentLifecycleRule{sentExpireArchivedLogs}, 1),
+			),
+			// The unchanged configuration refreshes to the surviving rule,
+			// plans no changes and writes nothing.
+			lifecycleStep("refresh a matching configuration", []objectstorage.LifecycleRuleModel{expireArchivedLogs},
+				[]plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				checkStepRequests([]sentLifecycleRule{sentExpireArchivedLogs}, 0),
+				func(_ *terraform.State) error {
+					got := requestStatuses(steps.requests(), lifecycleConfigTestBucket, opGetBucketLifecycleConfiguration)
+					if len(got) == 0 || slices.ContainsFunc(got, func(status int) bool { return status != http.StatusOK }) {
+						return fmt.Errorf("GetBucketLifecycleConfiguration statuses during refresh = %v, want only %d", got, http.StatusOK)
+					}
+					return nil
+				},
+			),
+		},
+	})
+}
+
+// describeLifecycleRules renders rules for an error message, with the values
+// their pointers hold.
+func describeLifecycleRules(rules []sentLifecycleRule) string {
+	described := make([]string, 0, len(rules))
+	for _, rule := range rules {
+		described = append(described, fmt.Sprintf("{ID:%s Status:%s FilterPrefix:%s ExpirationDays:%s AbortUploadsInDays:%s}",
+			rule.ID, rule.Status, describePointer(rule.FilterPrefix), describePointer(rule.ExpirationDays), describePointer(rule.AbortUploadsInDays)))
+	}
+
+	return fmt.Sprintf("%v", described)
+}
+
+// describePointer renders the value a pointer holds, or "none" for nil.
+func describePointer[T any](pointer *T) string {
+	if pointer == nil {
+		return "none"
+	}
+
+	return fmt.Sprint(*pointer)
+}
