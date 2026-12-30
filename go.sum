@@ -24,10 +24,10 @@ buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.2.0-20261223204148-48b
 buf.build/gen/go/coreweave/networking/connectrpc/go/v2 v2.2.0-20261223204148-48ba65fc3285.1/go.mod h1:f2klVnBnq66LGp7l4gyPam6lpcad7lFoziDatYXz0V0=
 buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261223204148-48ba65fc3285.2 h1:j+xR2y+5ZsW/ayD9x7Cb59hzZdMZXovIoSlkl/FxdyU=
 buf.build/gen/go/coreweave/networking/protocolbuffers/go v1.36.12-20261223204148-48ba65fc3285.2/go.mod h1:OXTXzTPtPPYm6dd9QcVhAK0S7DVnW+gHUyL5ffE+K1U=
-buf.build/gen/go/coreweave/sandbox/connectrpc/go/v2 v2.2.0-20261224171237-b106daf8b88a.1 h1:3BNlTnhJHbnA8qz4a3/TVbsLZYN7WVcpntJjhpIOc6s=
-buf.build/gen/go/coreweave/sandbox/connectrpc/go/v2 v2.2.0-20261224171237-b106daf8b88a.1/go.mod h1:6z1PBrWXgF3+hBKgseDPE/TATe6318QaxHDJvDU1RXE=
-buf.build/gen/go/coreweave/sandbox/protocolbuffers/go v1.36.12-20261224171237-b106daf8b88a.2 h1:0BNWPFfAwIt1IgvZG8DtfDjvuQj7oGFHO8ydMJbuj8w=
-buf.build/gen/go/coreweave/sandbox/protocolbuffers/go v1.36.12-20261224171237-b106daf8b88a.2/go.mod h1:0FQ2NQQ6Ab7XQ2QEEU0yzQXMHTej8rwlafLER6uehw4=
+buf.build/gen/go/coreweave/sandbox/connectrpc/go/v2 v2.2.0-20261230185220-b63a3b14d7fc.1 h1:ANrwMteP9k0bGUzl3Ze8EiENL9U6Cs1GN3tHTjaJIKc=
+buf.build/gen/go/coreweave/sandbox/connectrpc/go/v2 v2.2.0-20261230185220-b63a3b14d7fc.1/go.mod h1:1ctLyJvpHekZ6k+j2R0rA5COQYFGXp+DQ6aRlCzISow=
+buf.build/gen/go/coreweave/sandbox/protocolbuffers/go v1.36.12-20261230185220-b63a3b14d7fc.2 h1:omdsbb6KPd+prQbxS54H1BQQMB2iiLq83TmGYXA2Mhc=
+buf.build/gen/go/coreweave/sandbox/protocolbuffers/go v1.36.12-20261230185220-b63a3b14d7fc.2/go.mod h1:0FQ2NQQ6Ab7XQ2QEEU0yzQXMHTej8rwlafLER6uehw4=
 buf.build/gen/go/coreweave/telemetry-relay/connectrpc/go/v2 v2.2.0-20261202193701-ceed6995b4f7.1 h1:ZwlqrTqVY6qwYKbP+aUz8mzNkkNF9j7q/U3RMG+hyo0=
 buf.build/gen/go/coreweave/telemetry-relay/connectrpc/go/v2 v2.2.0-20261202193701-ceed6995b4f7.1/go.mod h1:t7hk29KFm4E6b6y4spStru9FYsmd1Z+WuHk4N7l37AA=
 buf.build/gen/go/coreweave/telemetry-relay/protocolbuffers/go v1.36.12-20261202193701-ceed6995b4f7.2 h1:dlZyxwCxLd/DU6kVLiHVUgUYw9Vx7Fu4eSZ2Ee3iNVA=
