@@ -12,10 +12,10 @@ buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.2.0-20261124024427-355d7
 buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.2.0-20261124024427-355d7e3413c0.1/go.mod h1:eeW1U2EPqbgAYWlGbMmW9FzrqthKSmNr1g3E3rA+VS4=
 buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20261124024427-355d7e3413c0.2 h1:ZDEHICR1jjlYT+PVqIyoujkZVTCaYQC3F868leTbIRQ=
 buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20261124024427-355d7e3413c0.2/go.mod h1:JbpoSIgxpcOE0i1S2f36tdO5w10CsLMpZI7f/0zSyrM=
-buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261229042552-a77b659630d8.1 h1:iAkVbUiFjhAEvKs29kAp4EJAOxrVmNOHLk+OuWEdef4=
-buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261229042552-a77b659630d8.1/go.mod h1:Q+r1lkc9ZLzG/XCEQCP3NV4JPTea1M2HvzJ9RYzFe+E=
-buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261229042552-a77b659630d8.2 h1:gWcLxnTMAsXe0dkP/D2492eqmM0RnnEgSRMj4rkFCAg=
-buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261229042552-a77b659630d8.2/go.mod h1:h7rxRyNB2/dzwQyMxNM5MgIzItgg79s65Aryd4aKYeM=
+buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261230031155-9c4cc706e00c.1 h1:1xtBN+1KPJDo08Aqx9uQvRCmmesaT9t3BkdONcDNYF8=
+buf.build/gen/go/coreweave/directory/connectrpc/go/v2 v2.2.0-20261230031155-9c4cc706e00c.1/go.mod h1:aAHe7b68+t7sGkRrFSzpASsvTFdqAbTVqp6Mk+3UOjQ=
+buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261230031155-9c4cc706e00c.2 h1:rZksW55rx+Jwlu3Od92eLh1SYOffbPtIfB6laPizlKA=
+buf.build/gen/go/coreweave/directory/protocolbuffers/go v1.36.12-20261230031155-9c4cc706e00c.2/go.mod h1:h7rxRyNB2/dzwQyMxNM5MgIzItgg79s65Aryd4aKYeM=
 buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.2.0-20261217173409-85af61f28183.1 h1:4FH9V3I2A/NRTQ7ljV2fpBGa2bBYjT6EL5bDDmA9qVM=
 buf.build/gen/go/coreweave/inference/connectrpc/go/v2 v2.2.0-20261217173409-85af61f28183.1/go.mod h1:kkmU51lDiTg5ocrnThj0w1CpDcdOU0gDQrb+WaW7D38=
 buf.build/gen/go/coreweave/inference/protocolbuffers/go v1.36.12-20261217173409-85af61f28183.2 h1:0oQ4HxO+5x3LR+ilskdaBUvf4hxuMUo8a9g+Ia9Onx4=
