@@ -4,10 +4,10 @@ buf.build/gen/go/coreweave/cks/connectrpc/go/v2 v2.2.0-20261222213748-dc3ab9eda1
 buf.build/gen/go/coreweave/cks/connectrpc/go/v2 v2.2.0-20261222213748-dc3ab9eda140.1/go.mod h1:yulaRKpwoWe5y0w4PFAAFbxi7M6AbqA1XBN6POYpEEc=
 buf.build/gen/go/coreweave/cks/protocolbuffers/go v1.36.12-20261222213748-dc3ab9eda140.2 h1:HOMdwOzslonMLUUoBdP5Ag9dNhcS2juoOZaZjRWmFU0=
 buf.build/gen/go/coreweave/cks/protocolbuffers/go v1.36.12-20261222213748-dc3ab9eda140.2/go.mod h1:CjeGgn/pCvkEKM4fHiPQvPLGOt9f1sT7JD+kZOxamwo=
-buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.2.0-20261208020307-30f640cc827e.1 h1:F+K80X8/2OUzbvQRxUgl5lM8qBI9HDqejY78ImmlYxg=
-buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.2.0-20261208020307-30f640cc827e.1/go.mod h1:f4/ZLm/cLWOs54oXayaTJVrB0Maq1W2r8aIoSI+ZXhE=
-buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261208020307-30f640cc827e.2 h1:QzpLXuMLOjDXbQ0xuzvOownLxgf2JX8/aZkE5MjVqns=
-buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261208020307-30f640cc827e.2/go.mod h1:MhfNoJWKF7kSBqvRiLqkiOfEMkHFZt7XUmfCcD7Xbww=
+buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.2.0-20261229211335-d2bf5ae9a06a.1 h1:W8meZrfp9e7eLd8osDNazqC8KpJV/GpuOKfmZeT2VRc=
+buf.build/gen/go/coreweave/container-registry-api/connectrpc/go/v2 v2.2.0-20261229211335-d2bf5ae9a06a.1/go.mod h1:kVQspNCG9rdxtol7WSzIEd5p9NgRbsIX/g4FcGrw9k0=
+buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261229211335-d2bf5ae9a06a.2 h1:Cin3DOf/YRwLPQZfVZiCN7MMwJy26bhz8JLDEkITzYY=
+buf.build/gen/go/coreweave/container-registry-api/protocolbuffers/go v1.36.12-20261229211335-d2bf5ae9a06a.2/go.mod h1:MhfNoJWKF7kSBqvRiLqkiOfEMkHFZt7XUmfCcD7Xbww=
 buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.2.0-20261124024427-355d7e3413c0.1 h1:0hqsQmljoUlNbZj9cZ9dwzqRFCL7tkVhevHPolxfzlI=
 buf.build/gen/go/coreweave/cwobject/connectrpc/go/v2 v2.2.0-20261124024427-355d7e3413c0.1/go.mod h1:eeW1U2EPqbgAYWlGbMmW9FzrqthKSmNr1g3E3rA+VS4=
 buf.build/gen/go/coreweave/cwobject/protocolbuffers/go v1.36.12-20261124024427-355d7e3413c0.2 h1:ZDEHICR1jjlYT+PVqIyoujkZVTCaYQC3F868leTbIRQ=
