@@ -29,8 +29,12 @@ const (
 // S3 lifecycle configuration document. A pointer is nil when the document
 // leaves the element out.
 type sentLifecycleRule struct {
-	ID                 string  `xml:"ID"`
-	Status             string  `xml:"Status"`
+	ID     string `xml:"ID"`
+	Status string `xml:"Status"`
+	// LegacyPrefix is the deprecated rule-level prefix, which CoreWeave AI
+	// Object Storage rejects. The provider must never send it, so the
+	// expected rules leave it nil.
+	LegacyPrefix       *string `xml:"Prefix"`
 	FilterPrefix       *string `xml:"Filter>Prefix"`
 	ExpirationDays     *int32  `xml:"Expiration>Days"`
 	AbortUploadsInDays *int32  `xml:"AbortIncompleteMultipartUpload>DaysAfterInitiation"`
@@ -195,8 +199,8 @@ func TestObjectStorageBucketLifecycleConfigurationLifecycle(t *testing.T) {
 func describeLifecycleRules(rules []sentLifecycleRule) string {
 	described := make([]string, 0, len(rules))
 	for _, rule := range rules {
-		described = append(described, fmt.Sprintf("{ID:%s Status:%s FilterPrefix:%s ExpirationDays:%s AbortUploadsInDays:%s}",
-			rule.ID, rule.Status, describePointer(rule.FilterPrefix), describePointer(rule.ExpirationDays), describePointer(rule.AbortUploadsInDays)))
+		described = append(described, fmt.Sprintf("{ID:%s Status:%s LegacyPrefix:%s FilterPrefix:%s ExpirationDays:%s AbortUploadsInDays:%s}",
+			rule.ID, rule.Status, describePointer(rule.LegacyPrefix), describePointer(rule.FilterPrefix), describePointer(rule.ExpirationDays), describePointer(rule.AbortUploadsInDays)))
 	}
 
 	return fmt.Sprintf("%v", described)
