@@ -296,11 +296,11 @@ func TestObjectStorageBucketVersioningLifecycle(t *testing.T) {
 // of a bucket that never had versioning turned on.
 //
 // It records a known provider defect. The status attribute's documentation
-// says to use Disabled for an unversioned bucket. S3 reports no status at all
+// allows Disabled only for an unversioned bucket. S3 reports no status at all
 // for such a bucket, and the provider stores that as an empty status, so a
-// configuration that says Disabled never matches the imported state. When the
-// defect is fixed, the imported status becomes Disabled and the plan becomes
-// empty: update this test then.
+// configuration that says Disabled never matches the state and always plans
+// an update. When the defect is fixed, the plan becomes empty: update this
+// test then.
 func TestObjectStorageBucketVersioningUnversionedBucket(t *testing.T) {
 	const bucket = "tf-acc-objs-bucket-unversioned"
 
@@ -332,8 +332,9 @@ func TestObjectStorageBucketVersioningUnversionedBucket(t *testing.T) {
 					if got := attributes["bucket"]; got != bucket {
 						return fmt.Errorf("imported bucket = %q, want %q", got, bucket)
 					}
-					// Known defect: the documented value is Disabled. A null
-					// status has no key here, so the key must be present.
+					// Known defect: the status is empty, which a Disabled
+					// configuration doesn't match. A null status has no key
+					// here, so the key must be present.
 					if got, present := attributes[bucketVersioningTestStatusAttr]; !present || got != "" {
 						return fmt.Errorf("imported status = %q (present: %t), want an explicitly empty status", got, present)
 					}
@@ -348,8 +349,9 @@ func TestObjectStorageBucketVersioningUnversionedBucket(t *testing.T) {
 				},
 			},
 			{
-				// Known defect: the documented Disabled configuration plans
-				// an update of the imported state instead of no changes.
+				// Known defect: a Disabled configuration, which the
+				// documentation allows for this bucket, plans an update of
+				// the imported state instead of no changes.
 				// The plan is not applied. A plan-only step runs no Check.
 				Config:             config,
 				PlanOnly:           true,
