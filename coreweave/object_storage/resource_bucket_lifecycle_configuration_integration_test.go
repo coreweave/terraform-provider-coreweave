@@ -20,6 +20,9 @@ const (
 	lifecycleConfigTestBucket         = "tf-acc-objs-bucket-lifecycle-config"
 	lifecycleConfigTestResource       = "coreweave_object_storage_bucket_lifecycle_configuration.test"
 	lifecycleConfigTestBucketResource = "coreweave_object_storage_bucket.test_bucket"
+	// lifecycleConfigTestLegacyPrefixAttr is the deprecated rule-level
+	// prefix of the first rule.
+	lifecycleConfigTestLegacyPrefixAttr = "rule.0.prefix"
 
 	// lifecycleRuleEnabled is the status of a lifecycle rule that S3 applies.
 	lifecycleRuleEnabled = "Enabled"
@@ -164,6 +167,57 @@ func TestObjectStorageBucketLifecycleConfigurationLifecycle(t *testing.T) {
 	sentAbortUploads := sentLifecycleRule{ID: "abort-uploads", Status: lifecycleRuleEnabled, FilterPrefix: new("uploads/"), AbortUploadsInDays: new(int32(7))}
 	sentExpireArchivedLogs := sentLifecycleRule{ID: "expire-logs", Status: lifecycleRuleEnabled, FilterPrefix: new("logs/archive/"), ExpirationDays: new(int32(60))}
 
+	// remoteExpiration is expireArchivedLogs after its expiration was
+	// changed outside Terraform.
+	const remoteExpiration = `<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ID>expire-logs</ID><Status>Enabled</Status><Filter><Prefix>logs/archive/</Prefix></Filter><Expiration><Days>90</Days></Expiration></Rule></LifecycleConfiguration>`
+	sentRemoteExpiration := sentLifecycleRule{ID: "expire-logs", Status: lifecycleRuleEnabled, FilterPrefix: new("logs/archive/"), ExpirationDays: new(int32(90))}
+
+	// expireArchivedLogsWithLegacyPrefix adds the deprecated rule-level
+	// prefix to expireArchivedLogs. The provider keeps it in state and never
+	// sends it, so the rule it sends is still sentExpireArchivedLogs.
+	expireArchivedLogsWithLegacyPrefix := expireArchivedLogs
+	expireArchivedLogsWithLegacyPrefix.Prefix = types.StringValue("legacy/")
+
+	// importStep imports the lifecycle configuration by bucket name. Import
+	// knows only the name, so the rule in the imported state comes from the
+	// fake. ImportStateVerify also compares it with the state the earlier
+	// steps left, apart from the ignored attributes.
+	importStep := func(ignore ...string) resource.TestStep {
+		return resource.TestStep{
+			PreConfig:                            steps.begin,
+			ResourceName:                         lifecycleConfigTestResource,
+			ImportState:                          true,
+			ImportStateId:                        lifecycleConfigTestBucket,
+			ImportStateVerify:                    true,
+			ImportStateVerifyIdentifierAttribute: "bucket",
+			ImportStateVerifyIgnore:              ignore,
+			ImportStateCheck: func(states []*terraform.InstanceState) error {
+				if len(states) != 1 {
+					return fmt.Errorf("imported resources = %d, want 1", len(states))
+				}
+				attributes := states[0].Attributes
+				for attribute, want := range map[string]string{
+					"bucket":                 lifecycleConfigTestBucket,
+					"rule.#":                 "1",
+					"rule.0.id":              "expire-logs",
+					"rule.0.status":          lifecycleRuleEnabled,
+					"rule.0.filter.prefix":   "logs/archive/",
+					"rule.0.expiration.days": "60",
+				} {
+					if got := attributes[attribute]; got != want {
+						return fmt.Errorf("imported %s = %q, want %q", attribute, got, want)
+					}
+				}
+				// S3 holds no rule-level prefix, so import can't read one.
+				if got, present := attributes[lifecycleConfigTestLegacyPrefixAttr]; present {
+					return fmt.Errorf("imported %s = %q, want no value", lifecycleConfigTestLegacyPrefixAttr, got)
+				}
+				// Import only reads.
+				return checkStepRequests([]sentLifecycleRule{sentExpireArchivedLogs}, 0)(nil)
+			},
+		}
+	}
+
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: localTestProviderFactories(t),
 		Steps: []resource.TestStep{
@@ -190,6 +244,45 @@ func TestObjectStorageBucketLifecycleConfigurationLifecycle(t *testing.T) {
 					return nil
 				},
 			),
+			{
+				// A rule changed outside Terraform is drift. Refresh alone
+				// stores the remote rule in state and writes nothing, so the
+				// plan that follows isn't empty.
+				PreConfig: func() {
+					steps.begin()
+					fake.setBucketLifecycle(t, lifecycleConfigTestBucket, remoteExpiration)
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					resource.TestCheckResourceAttr(lifecycleConfigTestResource, "rule.0.expiration.days", "90"),
+					checkStepRequests([]sentLifecycleRule{sentRemoteExpiration}, 0),
+				),
+			},
+			// The unchanged configuration then plans an update, and
+			// applying it writes the configured rule back.
+			lifecycleStep("correct a remotely changed rule", []objectstorage.LifecycleRuleModel{expireArchivedLogs},
+				expectActions(plancheck.ResourceActionUpdate, plancheck.ResourceActionNoop),
+				checkStepRequests([]sentLifecycleRule{sentExpireArchivedLogs}, 1),
+			),
+			importStep(),
+			// A rule-level prefix is deprecated. Adding it to the
+			// configuration is a change, so the provider writes the rule
+			// again, without the prefix, and keeps the prefix in state.
+			lifecycleStep("add a legacy prefix to the rule", []objectstorage.LifecycleRuleModel{expireArchivedLogsWithLegacyPrefix},
+				expectActions(plancheck.ResourceActionUpdate, plancheck.ResourceActionNoop),
+				checkStepRequests([]sentLifecycleRule{sentExpireArchivedLogs}, 1),
+			),
+			// A refresh keeps the legacy prefix in state, although S3
+			// doesn't return it, so the configuration still matches.
+			lifecycleStep("refresh a rule with a legacy prefix", []objectstorage.LifecycleRuleModel{expireArchivedLogsWithLegacyPrefix},
+				[]plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
+				checkStepRequests([]sentLifecycleRule{sentExpireArchivedLogs}, 0),
+			),
+			// Import has no earlier state to take the legacy prefix from,
+			// so the imported rule has none. Every other attribute matches
+			// the state.
+			importStep(lifecycleConfigTestLegacyPrefixAttr),
 		},
 	})
 }

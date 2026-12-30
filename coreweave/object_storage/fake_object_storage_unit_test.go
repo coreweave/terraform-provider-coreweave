@@ -266,6 +266,18 @@ func TestFakeObjectStorageChangesBucketsOutsideS3(t *testing.T) {
 		t.Errorf("GetBucketVersioning = %d %q, want %d with status Enabled", status, body, http.StatusOK)
 	}
 
+	// A lifecycle configuration set outside S3 requests is served as
+	// stored, and an empty document removes it.
+	const lifecycle = `<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ID>rule</ID><Status>Enabled</Status></Rule></LifecycleConfiguration>`
+	fake.setBucketLifecycle(t, "bucket", lifecycle)
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?lifecycle", ""); status != http.StatusOK || body != lifecycle {
+		t.Errorf("GetBucketLifecycleConfiguration = %d %q, want %d with the stored configuration", status, body, http.StatusOK)
+	}
+	fake.setBucketLifecycle(t, "bucket", "")
+	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?lifecycle", ""); got != http.StatusNotFound {
+		t.Errorf("GetBucketLifecycleConfiguration after removing the configuration = %d, want %d", got, http.StatusNotFound)
+	}
+
 	// A bucket deleted outside S3 requests no longer exists.
 	fake.deleteBucket(t, "bucket")
 	if got := fakeS3Status(t, fake, http.MethodHead, "/bucket", ""); got != http.StatusNotFound {

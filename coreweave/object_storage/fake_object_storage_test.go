@@ -325,6 +325,22 @@ func (f *fakeObjectStorage) setBucketVersioning(t *testing.T, name, status strin
 	stored.versioning = status
 }
 
+// setBucketLifecycle replaces the named bucket's lifecycle configuration
+// document without an S3 request, as a change made outside Terraform would.
+// An empty document removes the configuration.
+func (f *fakeObjectStorage) setBucketLifecycle(t *testing.T, name, document string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stored, exists := f.buckets[name]
+	if !exists {
+		t.Fatalf("bucket %q is missing from the fake", name)
+	}
+	stored.lifecycle = document
+}
+
 // addBucket stores a bucket without an S3 request, as one created outside
 // Terraform would exist.
 func (f *fakeObjectStorage) addBucket(t *testing.T, name, zone string, tags map[string]string) {
