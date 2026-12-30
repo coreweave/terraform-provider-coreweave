@@ -41,6 +41,6 @@ output "service_account_uid" {
 - `creator` (String) The canonical resource name of the user that created the service account.
 - `display_name` (String) The optional human-readable display name.
 - `name` (String) The canonical resource name.
-- `system_managed` (Boolean) Whether CoreWeave or an organization administrator manages this service account.
+- `system_managed` (Boolean) True when CoreWeave manages the service account and false when an organization administrator manages it. System-managed accounts have no creator.
 - `uid` (String) The server-generated unique identifier.
 - `updated_at` (String) The RFC 3339 last-update timestamp.

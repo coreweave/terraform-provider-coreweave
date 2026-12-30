@@ -70,7 +70,7 @@ func (d *ServiceAccountDataSource) Schema(_ context.Context, _ datasource.Schema
 			},
 			"system_managed": schema.BoolAttribute{
 				Computed:            true,
-				MarkdownDescription: "Whether CoreWeave or an organization administrator manages this service account.",
+				MarkdownDescription: "True when CoreWeave manages the service account and false when an organization administrator manages it. System-managed accounts have no creator.",
 			},
 			"active": schema.BoolAttribute{
 				Computed:            true,
