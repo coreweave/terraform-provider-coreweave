@@ -277,6 +277,7 @@ func (p *CoreweaveProvider) DataSources(ctx context.Context) []func() datasource
 		iam.NewOIDCConfigDataSource,
 		iam.NewAccessPolicyRolesDataSource,
 		iam.NewOIDCTrustConfigDataSource,
+		iam.NewServiceAccountDataSource,
 		containerregistry.NewNamespaceDataSource,
 		containerregistry.NewNamespacesDataSource,
 		containerregistry.NewZonesDataSource,
