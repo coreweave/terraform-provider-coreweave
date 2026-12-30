@@ -87,8 +87,8 @@ github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.2 h1:Dj8IAXPET3/G5S
 github.com/aws/aws-sdk-go-v2/service/internal/s3shared v1.21.2/go.mod h1:fZZmE9FYwXPq/ov/+olCKdGQSq8NWgIGX54dO8zPedQ=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3 h1:WpAurLw13ea7H9uSlwnzR6Xw/HchDaKJFMt38mWmEXs=
 github.com/aws/aws-sdk-go-v2/service/s3 v1.119.3/go.mod h1:0TMkwHwoY6WohgS/DXmesvCxo/G0g5JjwAl8kN3YoFQ=
-github.com/aws/smithy-go v1.32.0 h1:5NA31XJg0zfhyeKUWhP+oaLjXOI+B1VbDdej8dVGiFw=
-github.com/aws/smithy-go v1.32.0/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
+github.com/aws/smithy-go v1.32.1 h1:JJPMm35jm+MYie9U2qBYziZyIaAQtz5JCG3G8f/Ck/o=
+github.com/aws/smithy-go v1.32.1/go.mod h1:ETKfyR6YQKD5kMM7NCLBFaL1TuQ+X9hLTHdy8IM7JTg=
 github.com/brianvoe/gofakeit/v6 v6.28.0 h1:Xib46XXuQfmlLS2EXRuJpqcw8St6qSZz75OUo0tgAW4=
 github.com/brianvoe/gofakeit/v6 v6.28.0/go.mod h1:Xj58BMSnFqcn/fAQeSK+/PLtC5kSb7FJIq4JyGa8vEs=
 github.com/bufbuild/protocompile v0.14.1 h1:iA73zAf/fyljNjQKwYzUHD6AD4R8KMasmwa/FBatYVw=
