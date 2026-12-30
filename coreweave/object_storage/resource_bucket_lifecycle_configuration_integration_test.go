@@ -218,6 +218,44 @@ func TestObjectStorageBucketLifecycleConfigurationLifecycle(t *testing.T) {
 		}
 	}
 
+	// lifecycleRequests returns the current step's requests for operation
+	// on the bucket.
+	lifecycleRequests := func(operation string) []fakeS3Request {
+		var requests []fakeS3Request
+		for _, request := range steps.requests() {
+			if request.Bucket == lifecycleConfigTestBucket && request.Operation == operation {
+				requests = append(requests, request)
+			}
+		}
+
+		return requests
+	}
+	// checkRemoved checks that the lifecycle configuration is gone from
+	// state and from the fake, that the current step wrote no rules, and
+	// that the bucket is still in state and in the fake.
+	checkRemoved := func(state *terraform.State) error {
+		if _, inState := state.RootModule().Resources[lifecycleConfigTestResource]; inState {
+			return fmt.Errorf("%s is still in state", lifecycleConfigTestResource)
+		}
+		if _, inState := state.RootModule().Resources[lifecycleConfigTestBucketResource]; !inState {
+			return fmt.Errorf("%s is missing from state", lifecycleConfigTestBucketResource)
+		}
+		if got := len(lifecycleRequests(opPutBucketLifecycleConfiguration)); got != 0 {
+			return fmt.Errorf("PutBucketLifecycleConfiguration requests in this step = %d, want 0", got)
+		}
+		if got := len(lifecycleRequests(opDeleteBucket)); got != 0 {
+			return fmt.Errorf("DeleteBucket requests in this step = %d, want 0", got)
+		}
+		stored, exists := fake.bucket(lifecycleConfigTestBucket)
+		if !exists {
+			return fmt.Errorf("bucket %q is missing from the fake", lifecycleConfigTestBucket)
+		}
+		if stored.lifecycle != "" {
+			return fmt.Errorf("stored lifecycle configuration = %q, want none", stored.lifecycle)
+		}
+		return nil
+	}
+
 	resource.UnitTest(t, resource.TestCase{
 		ProtoV6ProviderFactories: localTestProviderFactories(t),
 		Steps: []resource.TestStep{
@@ -283,8 +321,76 @@ func TestObjectStorageBucketLifecycleConfigurationLifecycle(t *testing.T) {
 			// so the imported rule has none. Every other attribute matches
 			// the state.
 			importStep(lifecycleConfigTestLegacyPrefixAttr),
+			{
+				// A configuration deleted outside Terraform answers
+				// NoSuchLifecycleConfiguration. Refresh alone drops it from
+				// state and writes nothing, so the plan that follows isn't
+				// empty.
+				PreConfig: func() {
+					steps.begin()
+					fake.setBucketLifecycle(t, lifecycleConfigTestBucket, "")
+				},
+				RefreshState:       true,
+				ExpectNonEmptyPlan: true,
+				Check: resource.ComposeAggregateTestCheckFunc(
+					checkRemoved,
+					func(_ *terraform.State) error {
+						reads := lifecycleRequests(opGetBucketLifecycleConfiguration)
+						if len(reads) == 0 {
+							return fmt.Errorf("GetBucketLifecycleConfiguration requests during refresh = 0, want at least 1")
+						}
+						for _, read := range reads {
+							if read.Status != http.StatusNotFound || read.ErrorCode != objectstorage.ErrNoSuchLifecycleConfiguration {
+								return fmt.Errorf("GetBucketLifecycleConfiguration returned %d %q, want %d %q", read.Status, read.ErrorCode, http.StatusNotFound, objectstorage.ErrNoSuchLifecycleConfiguration)
+							}
+						}
+						if got := len(lifecycleRequests(opDeleteBucketLifecycle)); got != 0 {
+							return fmt.Errorf("DeleteBucketLifecycle requests during refresh = %d, want 0", got)
+						}
+						return nil
+					},
+				),
+			},
+			// The unchanged configuration then plans a create, and applying
+			// it writes the rule again.
+			lifecycleStep("create a configuration deleted outside Terraform", []objectstorage.LifecycleRuleModel{expireArchivedLogsWithLegacyPrefix},
+				expectActions(plancheck.ResourceActionCreate, plancheck.ResourceActionNoop),
+				checkStepRequests([]sentLifecycleRule{sentExpireArchivedLogs}, 1),
+			),
+			// Removing the lifecycle configuration from the Terraform
+			// configuration destroys it with one DeleteBucketLifecycle. The
+			// bucket stays, in state and in the fake.
+			steps.inStep(createBucketTestStep(t.Context(), t, bucketTestStep{
+				TestName:     "destroy the lifecycle configuration and keep the bucket",
+				ResourceName: "test_bucket",
+				Bucket:       bucket,
+				ConfigPlanChecks: resource.ConfigPlanChecks{
+					PreApply: expectActions(plancheck.ResourceActionDestroy, plancheck.ResourceActionNoop),
+				},
+			}), nil,
+				checkRemoved,
+				func(_ *terraform.State) error {
+					deletes := lifecycleRequests(opDeleteBucketLifecycle)
+					if len(deletes) != 1 {
+						return fmt.Errorf("DeleteBucketLifecycle requests in this step = %d, want 1", len(deletes))
+					}
+					if deletes[0].Status != http.StatusNoContent {
+						return fmt.Errorf("DeleteBucketLifecycle returned %d, want %d", deletes[0].Status, http.StatusNoContent)
+					}
+					return nil
+				},
+			),
 		},
 	})
+
+	// The test's final destroy removes the bucket. The lifecycle
+	// configuration was already destroyed, so it sends no second delete.
+	if _, exists := fake.bucket(lifecycleConfigTestBucket); exists {
+		t.Errorf("bucket %q is still in the fake after the final destroy", lifecycleConfigTestBucket)
+	}
+	if got := fake.count(opDeleteBucketLifecycle); got != 1 {
+		t.Errorf("DeleteBucketLifecycle requests in the whole test = %d, want 1", got)
+	}
 }
 
 // describeLifecycleRules renders rules for an error message, with the values
