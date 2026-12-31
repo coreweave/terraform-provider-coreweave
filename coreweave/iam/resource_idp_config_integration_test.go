@@ -1757,10 +1757,10 @@ func TestIDPConfigResourceToleratesServerNormalization(t *testing.T) {
 		"metadata URL whitespace": {
 			normalize: trimURLs,
 			config: func(endpoint string) string {
-				return idpConfig(endpoint, samlBody(true, `    metadata_url = " https://idp.example.com/metadata"`))
+				return idpConfig(endpoint, samlBody(true, `    metadata_url = "https://idp.example.com/metadata "`))
 			},
 			attribute: "saml.metadata_url",
-			want:      " https://idp.example.com/metadata",
+			want:      "https://idp.example.com/metadata ",
 		},
 		"single-line certificate rewrapped": {
 			normalize: reencodeCertificate,
@@ -1941,6 +1941,11 @@ func TestIDPConfigResourceReplacementRejectsInvalidURLBeforeDeactivating(t *test
 		"metadata URL": {
 			valid:   `metadata_url = "https://idp.example.com/metadata"`,
 			invalid: `metadata_url = "idp.example.com/metadata"`,
+			err:     `saml\.metadata_url`,
+		},
+		"metadata URL with a trailing newline": {
+			valid:   `metadata_url = "https://idp.example.com/metadata"`,
+			invalid: `metadata_url = "https://idp.example.com/metadata\n"`,
 			err:     `saml\.metadata_url`,
 		},
 		"SSO URL": {
