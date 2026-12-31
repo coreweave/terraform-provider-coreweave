@@ -247,6 +247,44 @@ func TestIDPConfigNotBlankValidator(t *testing.T) {
 	}
 }
 
+func TestIDPConfigHTTPURLValidator(t *testing.T) {
+	t.Parallel()
+	tests := map[string]struct {
+		value   types.String
+		invalid bool
+	}{
+		"null":                {value: types.StringNull()},
+		"unknown":             {value: types.StringUnknown()},
+		"blank":               {value: types.StringValue(" ")},
+		"HTTPS":               {value: types.StringValue("https://idp.example.com/metadata")},
+		"HTTP":                {value: types.StringValue("http://idp.example.com/metadata")},
+		"uppercase scheme":    {value: types.StringValue("HTTPS://idp.example.com/metadata")},
+		"port and query":      {value: types.StringValue("https://idp.example.com:8443/saml?app=1")},
+		"surrounding spaces":  {value: types.StringValue(" https://idp.example.com/metadata\n")},
+		"no scheme":           {value: types.StringValue("idp.example.com/metadata"), invalid: true},
+		"relative path":       {value: types.StringValue("/metadata"), invalid: true},
+		"another scheme":      {value: types.StringValue("ftp://idp.example.com/metadata"), invalid: true},
+		"no host":             {value: types.StringValue("https:///metadata"), invalid: true},
+		"port without host":   {value: types.StringValue("https://:443/metadata"), invalid: true},
+		"URN":                 {value: types.StringValue("urn:example:idp"), invalid: true},
+		"unparsable":          {value: types.StringValue("https://idp.example.com/%zz"), invalid: true},
+		"scheme without host": {value: types.StringValue("https:idp.example.com"), invalid: true},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			response := &validator.StringResponse{}
+			idpConfigHTTPURLValidator{}.ValidateString(t.Context(), validator.StringRequest{Path: path.Root("saml").AtName("metadata_url"), ConfigValue: test.value}, response)
+			if !test.invalid {
+				assert.False(t, response.Diagnostics.HasError(), response.Diagnostics.Errors())
+				return
+			}
+			require.Len(t, response.Diagnostics.Errors(), 1)
+			assert.Contains(t, response.Diagnostics.Errors()[0].Detail(), "Attribute saml.metadata_url must be an absolute HTTP or HTTPS URL with a host")
+		})
+	}
+}
+
 func TestIDPConfigMetadataUsesIAMNamespace(t *testing.T) {
 	t.Parallel()
 	response := &frameworkresource.MetadataResponse{}

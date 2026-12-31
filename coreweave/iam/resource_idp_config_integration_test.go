@@ -26,10 +26,10 @@ import (
 	"github.com/coreweave/terraform-provider-coreweave/internal/provider"
 	"github.com/hashicorp/terraform-plugin-framework/diag"
 	"github.com/hashicorp/terraform-plugin-framework/path"
-	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-framework/providerserver"
 	frameworkresource "github.com/hashicorp/terraform-plugin-framework/resource"
 	"github.com/hashicorp/terraform-plugin-framework/tfsdk"
+	"github.com/hashicorp/terraform-plugin-framework/types"
 	"github.com/hashicorp/terraform-plugin-go/tfprotov6"
 	"github.com/hashicorp/terraform-plugin-go/tftypes"
 	tfresource "github.com/hashicorp/terraform-plugin-testing/helper/resource"
@@ -1900,13 +1900,17 @@ func TestIDPConfigResourceRejectsInvalidProvisioning(t *testing.T) {
 			saml: fmt.Sprintf(`metadata_url = "https://idp.example.com/%s"`, strings.Repeat("a", 1024)),
 			err:  `(?s)saml\.metadata_url.*between 1 and 1024`,
 		},
-		"no-break space metadata URL": {saml: `metadata_url = "\u00a0"`, err: blank},
-		"vertical tab metadata URL":   {saml: `metadata_url = "\u000b"`, err: blank},
-		"next line metadata URL":      {saml: `metadata_url = "\u0085"`, err: blank},
-		"em space entity ID":          {saml: manual(`\u2003`, "https://idp.example.com/sso", "certificate"), err: blank},
-		"ideographic space SSO URL":   {saml: manual("https://idp.example.com/entity", `\u3000`, "certificate"), err: blank},
-		"no-break space certificate":  {saml: manual("https://idp.example.com/entity", "https://idp.example.com/sso", `\u00a0\n`), err: blank},
-		"line separator certificate":  {saml: manual("https://idp.example.com/entity", "https://idp.example.com/sso", `\u2028`), err: blank},
+		"no-break space metadata URL":      {saml: `metadata_url = "\u00a0"`, err: blank},
+		"vertical tab metadata URL":        {saml: `metadata_url = "\u000b"`, err: blank},
+		"next line metadata URL":           {saml: `metadata_url = "\u0085"`, err: blank},
+		"em space entity ID":               {saml: manual(`\u2003`, "https://idp.example.com/sso", "certificate"), err: blank},
+		"ideographic space SSO URL":        {saml: manual("https://idp.example.com/entity", `\u3000`, "certificate"), err: blank},
+		"no-break space certificate":       {saml: manual("https://idp.example.com/entity", "https://idp.example.com/sso", `\u00a0\n`), err: blank},
+		"line separator certificate":       {saml: manual("https://idp.example.com/entity", "https://idp.example.com/sso", `\u2028`), err: blank},
+		"metadata URL without scheme":      {saml: `metadata_url = "idp.example.com/metadata"`, err: `(?s)saml\.metadata_url\s+must\s+be\s+an\s+absolute\s+HTTP\s+or\s+HTTPS\s+URL\s+with\s+a\s+host`},
+		"metadata URL with another scheme": {saml: `metadata_url = "ftp://idp.example.com/metadata"`, err: `(?s)saml\.metadata_url\s+must\s+be\s+an\s+absolute\s+HTTP\s+or\s+HTTPS\s+URL`},
+		"SSO URL without scheme":           {saml: manual("urn:example:idp", "idp.example.com/sso", "certificate"), err: `(?s)saml\.sso_url\s+must\s+be\s+an\s+absolute\s+HTTP\s+or\s+HTTPS\s+URL\s+with\s+a\s+host`},
+		"SSO URL without host":             {saml: manual("urn:example:idp", "https:///sso", "certificate"), err: `(?s)saml\.sso_url\s+must\s+be\s+an\s+absolute\s+HTTP\s+or\s+HTTPS\s+URL\s+with\s+a\s+host`},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -1922,6 +1926,59 @@ func TestIDPConfigResourceRejectsInvalidProvisioning(t *testing.T) {
 			if remote := service.snapshot(); remote != nil {
 				t.Fatalf("an invalid configuration was applied: %v", remote)
 			}
+		})
+	}
+}
+
+// A URL the API would reject must fail while planning a replacement, before
+// destroying the previous object deactivates single sign-on. A URN entity ID
+// stays valid.
+func TestIDPConfigResourceReplacementRejectsInvalidURLBeforeDeactivating(t *testing.T) {
+	tests := map[string]struct {
+		valid, invalid string
+		err            string
+	}{
+		"metadata URL": {
+			valid:   `metadata_url = "https://idp.example.com/metadata"`,
+			invalid: `metadata_url = "idp.example.com/metadata"`,
+			err:     `saml\.metadata_url`,
+		},
+		"SSO URL": {
+			valid: fmt.Sprintf(`idp_entity_id = "urn:example:idp"
+    sso_url = "https://idp.example.com/sso"
+    idp_security_certificate = %q`, samlTestCertificate),
+			invalid: fmt.Sprintf(`idp_entity_id = "urn:example:idp"
+    sso_url = "idp.example.com/sso"
+    idp_security_certificate = %q`, samlTestCertificate),
+			err: `saml\.sso_url`,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			service, server := startIDPConfigTestServer(t)
+			tfresource.UnitTest(t, tfresource.TestCase{
+				ProtoV6ProviderFactories: provider.TestProtoV6ProviderFactories,
+				CheckDestroy:             service.checkDeactivated,
+				Steps: []tfresource.TestStep{
+					{Config: idpConfig(server.URL, samlBody(true, test.valid))},
+					{
+						Taint:       []string{idpConfigResourceAddress},
+						Config:      idpConfig(server.URL, samlBody(true, test.invalid)),
+						ExpectError: regexp.MustCompile(`(?s)` + test.err + `\s+must\s+be\s+an\s+absolute\s+HTTP\s+or\s+HTTPS\s+URL\s+with\s+a\s+host`),
+					},
+					{
+						PreConfig: func() {
+							if err := service.checkActive(nil); err != nil {
+								t.Error(err)
+							}
+							if err := service.checkApplyCount(1)(nil); err != nil {
+								t.Error(err)
+							}
+						},
+						Config: idpConfig(server.URL, samlBody(true, test.valid)),
+					},
+				},
+			})
 		})
 	}
 }
@@ -2557,9 +2614,9 @@ func TestIDPConfigResourceRefusesSecondCreateWhenReadTrailsFirst(t *testing.T) {
 		existing    *directoryv1alpha.IdpConfig
 		unconfirmed bool
 	}{
-		"organization had no configuration":                              {},
-		"organization had an inactive configuration":                     {existing: inactive},
-		"first create was not confirmed and organization had none":       {unconfirmed: true},
+		"organization had no configuration":                               {},
+		"organization had an inactive configuration":                      {existing: inactive},
+		"first create was not confirmed and organization had none":        {unconfirmed: true},
 		"first create was not confirmed and organization had an inactive": {existing: inactive, unconfirmed: true},
 	}
 	for name, test := range tests {
@@ -2611,7 +2668,7 @@ func TestIDPConfigResourceIgnoresSAMLGroupSyncDifferences(t *testing.T) {
 		// one its response reports, when the request carries true.
 		stored, response bool
 	}{
-		"response reports the opposite value": {stored: true, response: false},
+		"response reports the opposite value":   {stored: true, response: false},
 		"stored value differs from the request": {stored: false, response: false},
 	}
 	for name, test := range tests {

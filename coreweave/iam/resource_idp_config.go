@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"sync"
 
@@ -45,6 +46,33 @@ func (v idpConfigNotBlankValidator) ValidateString(ctx context.Context, req vali
 	}
 	if strings.TrimSpace(req.ConfigValue.ValueString()) == "" {
 		resp.Diagnostics.AddAttributeError(req.Path, "Invalid Attribute Value", fmt.Sprintf("Attribute %s %s.", req.Path, v.Description(ctx)))
+	}
+}
+
+// idpConfigHTTPURLValidator rejects values the Directory API refuses as URLs,
+// so a forced replacement fails while planning instead of after destroying
+// the previous configuration has disabled single sign-on.
+type idpConfigHTTPURLValidator struct{}
+
+func (idpConfigHTTPURLValidator) Description(context.Context) string {
+	return "must be an absolute HTTP or HTTPS URL with a host, such as `https://idp.example.com/metadata`"
+}
+
+func (v idpConfigHTTPURLValidator) MarkdownDescription(ctx context.Context) string {
+	return v.Description(ctx)
+}
+
+func (v idpConfigHTTPURLValidator) ValidateString(ctx context.Context, req validator.StringRequest, resp *validator.StringResponse) {
+	if req.ConfigValue.IsNull() || req.ConfigValue.IsUnknown() {
+		return
+	}
+	value := strings.TrimSpace(req.ConfigValue.ValueString())
+	if value == "" {
+		return
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || (!strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https")) || parsed.Hostname() == "" {
+		resp.Diagnostics.AddAttributeError(req.Path, "Invalid Attribute Value", fmt.Sprintf("Attribute %s %s, got: %q.", req.Path, v.Description(ctx), value))
 	}
 }
 
@@ -108,11 +136,14 @@ func (r *IDPConfigResource) Metadata(_ context.Context, req resource.MetadataReq
 func (r *IDPConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, resp *resource.SchemaResponse) {
 	immutable := []planmodifier.String{stringplanmodifier.RequiresReplace()}
 	notBlank := idpConfigNotBlankValidator{}
-	urlValidators := []validator.String{stringvalidator.UTF8LengthBetween(1, 1024), notBlank}
+	entityIDValidators := []validator.String{stringvalidator.UTF8LengthBetween(1, 1024), notBlank}
+	urlValidators := []validator.String{stringvalidator.UTF8LengthBetween(1, 1024), notBlank, idpConfigHTTPURLValidator{}}
+	manualProvisioningMFA := " Applying manual provisioning deletes all CoreWeave MFA registrations in the organization; see the warning in the resource description."
 
 	resp.Schema = schema.Schema{
 		MarkdownDescription: iamPrivateBetaBanner + "\n\nApplies and manages the identity provider (IdP) configuration for a CoreWeave organization, which enables SAML single sign-on with the settings in `saml`. Each organization has one IdP configuration. Destroying this resource deactivates single sign-on before removing it from Terraform state because the Directory API does not provide a delete operation. Destroying never rewrites the remote settings: if the active remote configuration no longer matches this resource, because a replacement or a change outside Terraform applied other settings since Terraform last read it, Terraform leaves single sign-on active, warns, and removes the resource from state. If the remote configuration still matches but Terraform cannot deactivate it without rewriting its settings, because it stores manual provisioning settings alongside a metadata URL, or the API rejects the deactivation, for example because the IdP security certificate has expired, destroying fails and keeps the resource in state. For the same reason, an update that keeps `saml.metadata_url` fails without changing a configuration that stores manual provisioning settings alongside its metadata URL." +
 			"\n\nCreating this resource fails if the organization already has an active IdP configuration, so Terraform never silently replaces live single sign-on settings. Import the existing configuration instead, or deactivate it first. An inactive configuration, such as one left behind by destroying this resource, is overwritten. Right after a configuration is deactivated, the API can briefly still report it as active, so creating this resource in the next Terraform run can fail until it catches up. When Terraform replaces this resource, it waits up to 30 seconds for the deactivation it just made to become visible, and if the configuration is still active then, for example because it was reactivated outside Terraform, creating the replacement fails without changing it. Creating this resource also fails if Terraform activated the organization's configuration earlier in the same run for another resource instance, even before the API reports it as active." +
+			"\n\n~> **Warning:** Applying manual provisioning settings (`saml.idp_entity_id`, `saml.sso_url`, and `saml.idp_security_certificate`) deletes all existing CoreWeave MFA registrations in the organization. This happens on every apply that sends manual settings: creating or updating the resource, even with `active = false`, and destroying an active resource that uses manual provisioning, because destroying deactivates the configuration by sending its current settings. Provisioning with `saml.metadata_url` leaves MFA registrations untouched." +
 			"\n\nDo not use `create_before_destroy` with this resource, because each organization has a single IdP configuration. If the existing configuration is active, the replacement can fail to create. If it is inactive, the replacement is applied and destroying the previous object leaves it active with a warning." +
 			"\n\n`saml.idp_security_certificate` ignores PEM formatting, such as line endings, line wrapping, indentation, and blank lines, and the other `saml` string attributes ignore only surrounding whitespace, when comparing configured values with values returned by the API, so the API reformatting a value does not cause a difference. Terraform still compares the configuration with the values in state exactly, so changing only the formatting of a configured value, or importing a configuration formatted differently from yours, plans an update that sends equivalent settings.",
 		Attributes: map[string]schema.Attribute{
@@ -142,26 +173,26 @@ func (r *IDPConfigResource) Schema(_ context.Context, _ resource.SchemaRequest, 
 					"idp_entity_id": schema.StringAttribute{
 						Optional:            true,
 						CustomType:          samlURLType{},
-						Validators:          urlValidators,
-						MarkdownDescription: "The identity provider entity ID for manual provisioning. Configure this together with `sso_url` and `idp_security_certificate`, or configure `metadata_url` instead.",
+						Validators:          entityIDValidators,
+						MarkdownDescription: "The identity provider entity ID for manual provisioning, such as a URL or URN. Configure this together with `sso_url` and `idp_security_certificate`, or configure `metadata_url` instead." + manualProvisioningMFA,
 					},
 					"sso_url": schema.StringAttribute{
 						Optional:            true,
 						CustomType:          samlURLType{},
 						Validators:          urlValidators,
-						MarkdownDescription: "The identity provider SSO URL for manual provisioning.",
+						MarkdownDescription: "The identity provider SSO URL for manual provisioning, as an absolute HTTP or HTTPS URL." + manualProvisioningMFA,
 					},
 					"metadata_url": schema.StringAttribute{
 						Optional:            true,
 						CustomType:          samlURLType{},
 						Validators:          urlValidators,
-						MarkdownDescription: "The identity provider metadata URL. This is mutually exclusive with manual provisioning fields.",
+						MarkdownDescription: "The identity provider metadata URL, as an absolute HTTP or HTTPS URL. This is mutually exclusive with manual provisioning fields. Provisioning with a metadata URL leaves CoreWeave MFA registrations untouched.",
 					},
 					"idp_security_certificate": schema.StringAttribute{
 						Optional:            true,
 						CustomType:          samlCertificateType{},
 						Validators:          []validator.String{notBlank},
-						MarkdownDescription: "The public identity provider certificate for manual provisioning.",
+						MarkdownDescription: "The public identity provider certificate for manual provisioning." + manualProvisioningMFA,
 					},
 					"want_assertion_signed": schema.BoolAttribute{
 						Optional:            true,
