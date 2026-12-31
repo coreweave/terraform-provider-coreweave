@@ -50,6 +50,23 @@ resource "coreweave_inference_deployment" "example" {
     concurrency      = 16
   }
 
+  # For staged serving, replace runtime, resources and autoscaling above with
+  # the following configuration. Omit pd. Remove prefill for aggregated serving.
+  # runtime = { engine = "dynamo-vllm" }
+  # stages = {
+  #   priority = 100
+  #   decode = {
+  #     resources     = { instance_type = "gb300-4x-e", gpu_count = 4 }
+  #     autoscaling   = { min = 1, max = 4, concurrency = 16 }
+  #     engine_config = { "max-model-len" = "8192" }
+  #   }
+  #   prefill = {
+  #     resources     = { instance_type = "gb300-4x-e", gpu_count = 2 }
+  #     autoscaling   = { min = 1, max = 8, concurrency = 8 }
+  #     engine_config = { "max-model-len" = "8192" }
+  #   }
+  # }
+
   traffic = {
     weight = 100
   }
@@ -76,19 +93,20 @@ resource "coreweave_inference_deployment" "example" {
 
 ### Required
 
-- `autoscaling` (Attributes) [Autoscaling](https://docs.coreweave.com/products/inference/scaling) configuration. (see [below for nested schema](#nestedatt--autoscaling))
 - `gateway_ids` (Set of String) The [gateway](https://docs.coreweave.com/products/inference/gateways) IDs to associate the deployment with. At least one is required.
 - `model` (Attributes) [Model](https://docs.coreweave.com/products/inference/models) configuration. (see [below for nested schema](#nestedatt--model))
 - `name` (String) The name of the deployment. Must be a valid hostname label.
-- `resources` (Attributes) [GPU resource](https://docs.coreweave.com/products/inference/models) configuration for the deployment. (see [below for nested schema](#nestedatt--resources))
-- `runtime` (Attributes) [Runtime](https://docs.coreweave.com/products/inference/models) selection and configuration. (see [below for nested schema](#nestedatt--runtime))
+- `runtime` (Attributes) [Runtime](https://docs.coreweave.com/products/inference/models) selection and configuration. With `stages`, engine and version apply to the whole deployment. Root engine_config and engine_env configure only the frontend. (see [below for nested schema](#nestedatt--runtime))
 
 ### Optional
 
+- `autoscaling` (Attributes) [Autoscaling](https://docs.coreweave.com/products/inference/scaling) configuration. Required unless `stages` is set. (see [below for nested schema](#nestedatt--autoscaling))
 - `disabled` (Boolean) Whether the deployment is disabled.
 - `egress` (Attributes) External network access policy. Defaults to `MODE_OPEN`; removing this object resets the policy to open. Platform-blocked destinations remain blocked in every mode. Changes apply in place. (see [below for nested schema](#nestedatt--egress))
 - `hot_load` (Attributes) Checkpoint hot-loading configuration. Immutable after creation; adding, changing or removing it replaces the deployment. (see [below for nested schema](#nestedatt--hot_load))
-- `pd` (Attributes) Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place. (see [below for nested schema](#nestedatt--pd))
+- `pd` (Attributes) Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. `autoscaling.priority` applies to both pools. Omit `pd` when using `stages`. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place. (see [below for nested schema](#nestedatt--pd))
+- `resources` (Attributes) [GPU resource](https://docs.coreweave.com/products/inference/models) configuration for the deployment. Required unless `stages` is set. (see [below for nested schema](#nestedatt--resources))
+- `stages` (Attributes) Alternative to top-level resources, autoscaling and pd for dynamo-vllm. Decode alone runs aggregated serving. Add prefill for disaggregated serving. Runtime engine and version are shared. Runtime engine_config and engine_env apply only to the frontend. (see [below for nested schema](#nestedatt--stages))
 - `traffic` (Attributes) Traffic configuration. Omit to accept the API default (weight 0, which normalizes to 100% when no other deployment shares the model name). After apply, `weight` is populated from the API. (see [below for nested schema](#nestedatt--traffic))
 
 ### Read-Only
@@ -101,6 +119,30 @@ resource "coreweave_inference_deployment" "example" {
 - `spec_revision` (Number) Monotonically increasing revision of the semantic deployment specification.
 - `status` (String) The current status of the deployment. See the [Inference API overview](https://docs.coreweave.com/products/inference/reference/api-overview) for status values. Creation and updates return once resources are applied rather than once the deployment is serving, so the status may not be ready immediately. Poll the API for live readiness.
 - `updated_at` (String) RFC3339 timestamp of when the deployment was last updated.
+
+<a id="nestedatt--model"></a>
+### Nested Schema for `model`
+
+Required:
+
+- `bucket` (String) The CAIOS bucket the model is stored in. The inference service account must have [bucket access](https://docs.coreweave.com/products/inference/models#grant-inference-access-to-your-bucket).
+- `name` (String) The model name used in API requests (e.g. the `/models` endpoint). Length must be 4-63 characters.
+- `path` (String) The CAIOS path to the model and its configuration files.
+
+
+<a id="nestedatt--runtime"></a>
+### Nested Schema for `runtime`
+
+Required:
+
+- `engine` (String) The inference engine to use.
+
+Optional:
+
+- `engine_config` (Map of String) Engine-specific configuration key/value pairs.
+- `engine_env` (Map of String) Engine-specific environment variables to inject into the model runtime container. Variable names must come from the selected engine version's server-side allow list, exposed by `data.coreweave_inference_deployment_parameters.<name>.runtime_engine_options[<engine>].versions[<version>].env_options`; unsupported names are rejected by the API.
+- `version` (String) The version of the engine. If not set, defaults to the latest available version. Must follow semver format (e.g. `1.2.3`).
+
 
 <a id="nestedatt--autoscaling"></a>
 ### Nested Schema for `autoscaling`
@@ -116,39 +158,6 @@ Optional:
 - `claims` (List of String) Capacity claim UUIDs for reserved capacity, in preference order. At most 12 unique IDs. When capacity classes are specified, they must include `CAPACITY_CLASS_RESERVED`. Omit to use any available reserved capacity.
 - `concurrency` (Number) Concurrency per instance target (≥1). Controls latency vs throughput tradeoffs.
 - `priority` (Number) Priority for cross-deployment scaling, from 1 to 100. Omit or set to 0 to leave unset. Higher values win when there is contention.
-
-
-<a id="nestedatt--model"></a>
-### Nested Schema for `model`
-
-Required:
-
-- `bucket` (String) The CAIOS bucket the model is stored in. The inference service account must have [bucket access](https://docs.coreweave.com/products/inference/models#grant-inference-access-to-your-bucket).
-- `name` (String) The model name used in API requests (e.g. the `/models` endpoint). Length must be 4-63 characters.
-- `path` (String) The CAIOS path to the model and its configuration files.
-
-
-<a id="nestedatt--resources"></a>
-### Nested Schema for `resources`
-
-Required:
-
-- `gpu_count` (Number) Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.
-- `instance_type` (String) The instance type to use.
-
-
-<a id="nestedatt--runtime"></a>
-### Nested Schema for `runtime`
-
-Required:
-
-- `engine` (String) The inference engine to use.
-
-Optional:
-
-- `engine_config` (Map of String) Engine-specific configuration key/value pairs.
-- `engine_env` (Map of String) Engine-specific environment variables to inject into the model runtime container. Variable names must come from the selected engine version's server-side allow list, exposed by `data.coreweave_inference_deployment_parameters.<name>.runtime_engine_options[<engine>].versions[<version>].env_options`; unsupported names are rejected by the API.
-- `version` (String) The version of the engine. If not set, defaults to the latest available version. Must follow semver format (e.g. `1.2.3`).
 
 
 <a id="nestedatt--egress"></a>
@@ -181,22 +190,22 @@ Optional:
 
 Required:
 
-- `prefill_autoscaling` (Attributes) Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. Set capacity classes and claims independently for each pool; omitted prefill settings use API defaults. (see [below for nested schema](#nestedatt--pd--prefill_autoscaling))
-- `prefill_resources` (Attributes) GPU resource configuration for the prefill pool. (see [below for nested schema](#nestedatt--pd--prefill_resources))
+- `prefill_autoscaling` (Attributes) Autoscaling for this worker pool. Capacity classes and claims are independent per pool. (see [below for nested schema](#nestedatt--pd--prefill_autoscaling))
+- `prefill_resources` (Attributes) GPU resource configuration for the worker pool. (see [below for nested schema](#nestedatt--pd--prefill_resources))
 
 <a id="nestedatt--pd--prefill_autoscaling"></a>
 ### Nested Schema for `pd.prefill_autoscaling`
 
 Required:
 
-- `max` (Number) Maximum number of prefill instances. Must be ≥1.
-- `min` (Number) Minimum number of prefill instances. Must be ≥1.
+- `max` (Number) Maximum number of instances. Must be ≥1.
+- `min` (Number) Minimum number of instances. Must be ≥1.
 
 Optional:
 
 - `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`, `CAPACITY_CLASS_PREEMPTIBLE`. `CAPACITY_CLASS_ON_DEMAND` is deprecated; use `CAPACITY_CLASS_PREEMPTIBLE`.
 - `claims` (List of String) Capacity claim UUIDs for reserved capacity, in preference order. At most 12 unique IDs. When capacity classes are specified, they must include `CAPACITY_CLASS_RESERVED`. Omit to use any available reserved capacity.
-- `concurrency` (Number) Concurrency per prefill instance target (≥1).
+- `concurrency` (Number) Concurrency per instance target (≥1).
 
 
 <a id="nestedatt--pd--prefill_resources"></a>
@@ -204,8 +213,106 @@ Optional:
 
 Required:
 
-- `gpu_count` (Number) Number of GPUs per prefill instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.
-- `instance_type` (String) The instance type to use for prefill workers.
+- `gpu_count` (Number) Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.
+- `instance_type` (String) The instance type to use for workers.
+
+
+
+<a id="nestedatt--resources"></a>
+### Nested Schema for `resources`
+
+Required:
+
+- `gpu_count` (Number) Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.
+- `instance_type` (String) The instance type to use.
+
+
+<a id="nestedatt--stages"></a>
+### Nested Schema for `stages`
+
+Required:
+
+- `decode` (Attributes) (see [below for nested schema](#nestedatt--stages--decode))
+
+Optional:
+
+- `prefill` (Attributes) (see [below for nested schema](#nestedatt--stages--prefill))
+- `priority` (Number) Priority for cross-deployment scaling, from 1 to 100. Omit or set to 0 to leave unset. Higher values win when there is contention.
+
+<a id="nestedatt--stages--decode"></a>
+### Nested Schema for `stages.decode`
+
+Required:
+
+- `autoscaling` (Attributes) Autoscaling for this worker pool. Capacity classes and claims are independent per pool. (see [below for nested schema](#nestedatt--stages--decode--autoscaling))
+- `resources` (Attributes) GPU resource configuration for the worker pool. (see [below for nested schema](#nestedatt--stages--decode--resources))
+
+Optional:
+
+- `engine_config` (Map of String) Engine arguments for this worker stage.
+- `engine_env` (Map of String) Environment variables for this worker stage.
+
+<a id="nestedatt--stages--decode--autoscaling"></a>
+### Nested Schema for `stages.decode.autoscaling`
+
+Required:
+
+- `max` (Number) Maximum number of instances. Must be ≥1.
+- `min` (Number) Minimum number of instances. Must be ≥1.
+
+Optional:
+
+- `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`, `CAPACITY_CLASS_PREEMPTIBLE`. `CAPACITY_CLASS_ON_DEMAND` is deprecated; use `CAPACITY_CLASS_PREEMPTIBLE`.
+- `claims` (List of String) Capacity claim UUIDs for reserved capacity, in preference order. At most 12 unique IDs. When capacity classes are specified, they must include `CAPACITY_CLASS_RESERVED`. Omit to use any available reserved capacity.
+- `concurrency` (Number) Concurrency per instance target (≥1).
+
+
+<a id="nestedatt--stages--decode--resources"></a>
+### Nested Schema for `stages.decode.resources`
+
+Required:
+
+- `gpu_count` (Number) Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.
+- `instance_type` (String) The instance type to use for workers.
+
+
+
+<a id="nestedatt--stages--prefill"></a>
+### Nested Schema for `stages.prefill`
+
+Required:
+
+- `autoscaling` (Attributes) Autoscaling for this worker pool. Capacity classes and claims are independent per pool. (see [below for nested schema](#nestedatt--stages--prefill--autoscaling))
+- `resources` (Attributes) GPU resource configuration for the worker pool. (see [below for nested schema](#nestedatt--stages--prefill--resources))
+
+Optional:
+
+- `engine_config` (Map of String) Engine arguments for this worker stage.
+- `engine_env` (Map of String) Environment variables for this worker stage.
+
+<a id="nestedatt--stages--prefill--autoscaling"></a>
+### Nested Schema for `stages.prefill.autoscaling`
+
+Required:
+
+- `max` (Number) Maximum number of instances. Must be ≥1.
+- `min` (Number) Minimum number of instances. Must be ≥1.
+
+Optional:
+
+- `capacity_classes` (List of String) Ordered preference list of [capacity classes](https://docs.coreweave.com/products/inference/scaling#capacity-claims) to use. Order is significant: the first satisfiable class wins. Allowed values: `CAPACITY_CLASS_RESERVED`, `CAPACITY_CLASS_ON_DEMAND`, `CAPACITY_CLASS_PREEMPTIBLE`. `CAPACITY_CLASS_ON_DEMAND` is deprecated; use `CAPACITY_CLASS_PREEMPTIBLE`.
+- `claims` (List of String) Capacity claim UUIDs for reserved capacity, in preference order. At most 12 unique IDs. When capacity classes are specified, they must include `CAPACITY_CLASS_RESERVED`. Omit to use any available reserved capacity.
+- `concurrency` (Number) Concurrency per instance target (≥1).
+
+
+<a id="nestedatt--stages--prefill--resources"></a>
+### Nested Schema for `stages.prefill.resources`
+
+Required:
+
+- `gpu_count` (Number) Number of GPUs per instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.
+- `instance_type` (String) The instance type to use for workers.
+
 
 
 
