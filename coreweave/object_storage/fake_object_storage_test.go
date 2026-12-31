@@ -81,6 +81,11 @@ const (
 	opDeleteBucketPolicy  = "DeleteBucketPolicy"
 	opPutBucketVersioning = "PutBucketVersioning"
 	opGetBucketVersioning = "GetBucketVersioning"
+
+	opPutBucketLifecycleConfiguration = "PutBucketLifecycleConfiguration"
+	opGetBucketLifecycleConfiguration = "GetBucketLifecycleConfiguration"
+	// S3 names the delete operation without the Configuration suffix.
+	opDeleteBucketLifecycle = "DeleteBucketLifecycle"
 )
 
 // implementedS3Operations lists the S3 operations fakeObjectStorage serves.
@@ -98,6 +103,10 @@ var implementedS3Operations = map[string]bool{
 	opDeleteBucketPolicy:  true,
 	opPutBucketVersioning: true,
 	opGetBucketVersioning: true,
+
+	opPutBucketLifecycleConfiguration: true,
+	opGetBucketLifecycleConfiguration: true,
+	opDeleteBucketLifecycle:           true,
 }
 
 // S3 subresource query keys that select a bucket subresource.
@@ -106,6 +115,7 @@ const (
 	queryTagging    = "tagging"
 	queryPolicy     = "policy"
 	queryVersioning = "versioning"
+	queryLifecycle  = "lifecycle"
 )
 
 // fakeObjectStorage is a loopback CoreWeave AI Object Storage endpoint for
@@ -136,6 +146,10 @@ type fakeS3Bucket struct {
 	tags       map[string]string
 	policy     string
 	versioning string
+	// lifecycle is the lifecycle configuration document as the last
+	// PutBucketLifecycleConfiguration sent it. It is empty when the bucket
+	// has no lifecycle configuration.
+	lifecycle string
 }
 
 // s3Tagging is the XML body of PutBucketTagging and GetBucketTagging.
@@ -293,6 +307,38 @@ func (f *fakeObjectStorage) setBucketPolicy(t *testing.T, name, policy string) {
 		t.Fatalf("bucket %q is missing from the fake", name)
 	}
 	stored.policy = policy
+}
+
+// setBucketVersioning replaces the named bucket's versioning status without
+// an S3 request, as a change made outside Terraform would. An empty status
+// makes the bucket unversioned.
+func (f *fakeObjectStorage) setBucketVersioning(t *testing.T, name, status string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stored, exists := f.buckets[name]
+	if !exists {
+		t.Fatalf("bucket %q is missing from the fake", name)
+	}
+	stored.versioning = status
+}
+
+// setBucketLifecycle replaces the named bucket's lifecycle configuration
+// document without an S3 request, as a change made outside Terraform would.
+// An empty document removes the configuration.
+func (f *fakeObjectStorage) setBucketLifecycle(t *testing.T, name, document string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stored, exists := f.buckets[name]
+	if !exists {
+		t.Fatalf("bucket %q is missing from the fake", name)
+	}
+	stored.lifecycle = document
 }
 
 // addBucket stores a bucket without an S3 request, as one created outside
@@ -505,6 +551,34 @@ func (f *fakeObjectStorage) handle(w http.ResponseWriter, r *http.Request, reque
 		}
 		writeXML(w, fmt.Sprintf(`<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/">%s</VersioningConfiguration>`, status))
 
+	case opPutBucketLifecycleConfiguration:
+		// PutBucketLifecycleConfiguration replaces the whole configuration.
+		// Store only a document with at least one rule, as S3 requires.
+		var configuration struct {
+			XMLName xml.Name   `xml:"LifecycleConfiguration"`
+			Rules   []struct{} `xml:"Rule"`
+		}
+		if err := xml.Unmarshal([]byte(request.Body), &configuration); err != nil || len(configuration.Rules) == 0 {
+			writeMalformedXML(w, r)
+			return
+		}
+		stored.lifecycle = request.Body
+		w.WriteHeader(http.StatusOK)
+
+	case opGetBucketLifecycleConfiguration:
+		// The rules are served as they were sent, in the same order. This
+		// matches the CoreWeave S3 server (GetBucketLifecycleConfiguration
+		// in coreweave/storage), which returns the rules it stored.
+		if stored.lifecycle == "" {
+			writeS3Error(w, r, http.StatusNotFound, "NoSuchLifecycleConfiguration", "The lifecycle configuration does not exist")
+			return
+		}
+		writeXML(w, stored.lifecycle)
+
+	case opDeleteBucketLifecycle:
+		stored.lifecycle = ""
+		w.WriteHeader(http.StatusNoContent)
+
 	default:
 		writeNotImplemented(w, r)
 	}
@@ -548,11 +622,15 @@ func s3Operation(r *http.Request, bucket, key string) string {
 	for _, subresource := range []struct {
 		query string
 		name  string
+		// deleteOperation names the delete operation when S3 doesn't name
+		// it "Delete" + name.
+		deleteOperation string
 	}{
-		{queryLocation, "BucketLocation"},
-		{queryTagging, "BucketTagging"},
-		{queryPolicy, "BucketPolicy"},
-		{queryVersioning, "BucketVersioning"},
+		{query: queryLocation, name: "BucketLocation"},
+		{query: queryTagging, name: "BucketTagging"},
+		{query: queryPolicy, name: "BucketPolicy"},
+		{query: queryVersioning, name: "BucketVersioning"},
+		{query: queryLifecycle, name: "BucketLifecycleConfiguration", deleteOperation: opDeleteBucketLifecycle},
 	} {
 		if !query.Has(subresource.query) {
 			continue
@@ -563,6 +641,9 @@ func s3Operation(r *http.Request, bucket, key string) string {
 		case http.MethodPut:
 			return "Put" + subresource.name
 		case http.MethodDelete:
+			if subresource.deleteOperation != "" {
+				return subresource.deleteOperation
+			}
 			return "Delete" + subresource.name
 		}
 		return r.Method + " " + r.URL.RequestURI()

@@ -108,6 +108,64 @@ func TestFakeObjectStorageRejectsInvalidVersioningStatus(t *testing.T) {
 	}
 }
 
+func TestFakeObjectStorageStoresLifecycleConfiguration(t *testing.T) {
+	const configuration = `<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ID>first</ID><Status>Enabled</Status></Rule><Rule><ID>second</ID><Status>Disabled</Status></Rule></LifecycleConfiguration>`
+
+	fake := newFakeObjectStorage(t, "US-EAST-04A")
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket", ""); got != http.StatusOK {
+		t.Fatalf("CreateBucket status = %d, want %d", got, http.StatusOK)
+	}
+
+	// A bucket without a lifecycle configuration answers 404 with its own
+	// error code, which the provider reads as a deleted configuration.
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?lifecycle", ""); status != http.StatusNotFound || !strings.Contains(body, "<Code>NoSuchLifecycleConfiguration</Code>") {
+		t.Errorf("GetBucketLifecycleConfiguration before a write = %d %q, want %d NoSuchLifecycleConfiguration", status, body, http.StatusNotFound)
+	}
+
+	if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?lifecycle", configuration); got != http.StatusOK {
+		t.Fatalf("PutBucketLifecycleConfiguration status = %d, want %d", got, http.StatusOK)
+	}
+	for name, body := range map[string]string{
+		"no rules":      `<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"></LifecycleConfiguration>`,
+		"another root":  `<VersioningConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule></Rule></VersioningConfiguration>`,
+		"malformed XML": "<LifecycleConfiguration>",
+	} {
+		if got := fakeS3Status(t, fake, http.MethodPut, "/bucket?lifecycle", body); got != http.StatusBadRequest {
+			t.Errorf("PutBucketLifecycleConfiguration with %s: status = %d, want %d", name, got, http.StatusBadRequest)
+		}
+	}
+
+	// The rejected writes must leave the stored configuration in place,
+	// and it is served as it was sent.
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?lifecycle", ""); status != http.StatusOK || body != configuration {
+		t.Errorf("GetBucketLifecycleConfiguration = %d %q, want %d with the stored configuration", status, body, http.StatusOK)
+	}
+
+	if got := fakeS3Status(t, fake, http.MethodDelete, "/bucket?lifecycle", ""); got != http.StatusNoContent {
+		t.Errorf("DeleteBucketLifecycle status = %d, want %d", got, http.StatusNoContent)
+	}
+	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?lifecycle", ""); got != http.StatusNotFound {
+		t.Errorf("GetBucketLifecycleConfiguration after the delete = %d, want %d", got, http.StatusNotFound)
+	}
+	if _, exists := fake.bucket("bucket"); !exists {
+		t.Error("the bucket is missing after its lifecycle configuration was deleted")
+	}
+
+	want := []string{opCreateBucket, opGetBucketLifecycleConfiguration, opPutBucketLifecycleConfiguration}
+	requests := fake.requests()
+	if len(requests) < len(want) {
+		t.Fatalf("recorded requests = %d, want at least %d", len(requests), len(want))
+	}
+	for i, request := range requests[:len(want)] {
+		if request.Operation != want[i] {
+			t.Errorf("request %d was recorded as %q, want %q", i, request.Operation, want[i])
+		}
+	}
+	if got := fake.count(opDeleteBucketLifecycle); got != 1 {
+		t.Errorf("DeleteBucketLifecycle requests = %d, want 1", got)
+	}
+}
+
 func TestFakeObjectStorageStoresBucketZoneAndTags(t *testing.T) {
 	fake := newFakeObjectStorage(t, "US-EAST-04A")
 
@@ -200,6 +258,28 @@ func TestFakeObjectStorageChangesBucketsOutsideS3(t *testing.T) {
 	fake.setBucketPolicy(t, "bucket", "")
 	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?policy", ""); got != http.StatusNotFound {
 		t.Errorf("GetBucketPolicy after removing the policy = %d, want %d", got, http.StatusNotFound)
+	}
+
+	// A bucket added outside S3 requests is unversioned, and a versioning
+	// status set outside S3 requests is served as stored.
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?versioning", ""); status != http.StatusOK || strings.Contains(body, "<Status>") {
+		t.Errorf("GetBucketVersioning = %d %q, want %d with no status", status, body, http.StatusOK)
+	}
+	fake.setBucketVersioning(t, "bucket", "Enabled")
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?versioning", ""); status != http.StatusOK || !strings.Contains(body, "<Status>Enabled</Status>") {
+		t.Errorf("GetBucketVersioning = %d %q, want %d with status Enabled", status, body, http.StatusOK)
+	}
+
+	// A lifecycle configuration set outside S3 requests is served as
+	// stored, and an empty document removes it.
+	const lifecycle = `<LifecycleConfiguration xmlns="http://s3.amazonaws.com/doc/2006-03-01/"><Rule><ID>rule</ID><Status>Enabled</Status></Rule></LifecycleConfiguration>`
+	fake.setBucketLifecycle(t, "bucket", lifecycle)
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?lifecycle", ""); status != http.StatusOK || body != lifecycle {
+		t.Errorf("GetBucketLifecycleConfiguration = %d %q, want %d with the stored configuration", status, body, http.StatusOK)
+	}
+	fake.setBucketLifecycle(t, "bucket", "")
+	if got := fakeS3Status(t, fake, http.MethodGet, "/bucket?lifecycle", ""); got != http.StatusNotFound {
+		t.Errorf("GetBucketLifecycleConfiguration after removing the configuration = %d, want %d", got, http.StatusNotFound)
 	}
 
 	// A bucket deleted outside S3 requests no longer exists.
