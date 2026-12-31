@@ -55,7 +55,7 @@ func (h *hotLoadImportHandler) CreateDeployment(_ context.Context, req *v1.Creat
 			Id: testClaimID, Name: req.Name,
 			GatewayIds: req.GatewayIds, Runtime: req.Runtime,
 			Resources: req.Resources, Model: req.Model, Autoscaling: req.Autoscaling,
-			Traffic: req.Traffic, Disabled: req.Disabled, HotLoad: req.HotLoad, Pd: req.Pd,
+			Traffic: req.Traffic, Disabled: req.Disabled, HotLoad: req.HotLoad, Pd: req.Pd, Stages: req.Stages,
 		},
 		Status: &v1.DeploymentStatus{
 			Status:     v1.Status_STATUS_READY,
@@ -65,6 +65,13 @@ func (h *hotLoadImportHandler) CreateDeployment(_ context.Context, req *v1.Creat
 		},
 	}
 	return &v1.CreateDeploymentResponse{Deployment: h.deployment}, nil
+}
+
+func (h *hotLoadImportHandler) UpdateDeployment(_ context.Context, req *v1.UpdateDeploymentRequest) (*v1.UpdateDeploymentResponse, error) {
+	spec := h.deployment.Spec
+	spec.Resources, spec.Autoscaling, spec.Pd, spec.Stages = req.Resources, req.Autoscaling, req.Pd, req.Stages
+	spec.Runtime = req.Runtime
+	return &v1.UpdateDeploymentResponse{Deployment: h.deployment}, nil
 }
 
 func (h *hotLoadImportHandler) GetDeployment(_ context.Context, _ *v1.GetDeploymentRequest) (*v1.GetDeploymentResponse, error) {

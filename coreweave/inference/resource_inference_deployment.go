@@ -35,6 +35,9 @@ import (
 )
 
 const (
+	deploymentResourcesKey   = "resources"
+	deploymentAutoscalingKey = "autoscaling"
+
 	// Non-capturing groups throughout: the pattern is only used with
 	// MatchString, so captures would be needless bookkeeping.
 	semverNumericIdentifier = `(?:0|[1-9][0-9]*)`
@@ -265,6 +268,7 @@ type InferenceDeploymentResourceModel struct {
 	Traffic     *TrafficModel           `tfsdk:"traffic"`
 	HotLoad     *DeploymentHotLoadModel `tfsdk:"hot_load"`
 	PD          *DeploymentPDModel      `tfsdk:"pd"`
+	Stages      *DeploymentStagesModel  `tfsdk:"stages"`
 	Egress      *DeploymentEgressModel  `tfsdk:"egress"`
 }
 
@@ -372,7 +376,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 			},
 			"runtime": schema.SingleNestedAttribute{
 				Required:            true,
-				MarkdownDescription: "[Runtime](https://docs.coreweave.com/products/inference/models) selection and configuration.",
+				MarkdownDescription: "[Runtime](https://docs.coreweave.com/products/inference/models) selection and configuration. With `stages`, engine and version apply to the whole deployment. Root engine_config and engine_env configure only the frontend.",
 				Attributes: map[string]schema.Attribute{
 					"engine": schema.StringAttribute{
 						Required:            true,
@@ -399,11 +403,11 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					},
 				},
 			},
-			"resources": schema.SingleNestedAttribute{
-				Required:            true,
-				MarkdownDescription: "[GPU resource](https://docs.coreweave.com/products/inference/models) configuration for the deployment.",
+			deploymentResourcesKey: schema.SingleNestedAttribute{
+				Optional:            true,
+				MarkdownDescription: "[GPU resource](https://docs.coreweave.com/products/inference/models) configuration for the deployment. Required unless `stages` is set.",
 				Attributes: map[string]schema.Attribute{
-					"instance_type": schema.StringAttribute{
+					deploymentInstanceTypeKey: schema.StringAttribute{
 						Required:            true,
 						MarkdownDescription: "The instance type to use.",
 					},
@@ -440,9 +444,9 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 					},
 				},
 			},
-			"autoscaling": schema.SingleNestedAttribute{
-				Required:            true,
-				MarkdownDescription: "[Autoscaling](https://docs.coreweave.com/products/inference/scaling) configuration.",
+			deploymentAutoscalingKey: schema.SingleNestedAttribute{
+				Optional:            true,
+				MarkdownDescription: "[Autoscaling](https://docs.coreweave.com/products/inference/scaling) configuration. Required unless `stages` is set.",
 				Attributes: map[string]schema.Attribute{
 					"min": schema.Int64Attribute{
 						Required:            true,
@@ -458,13 +462,7 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 							int64validator.AtLeast(1),
 						},
 					},
-					"priority": schema.Int64Attribute{
-						Optional:            true,
-						MarkdownDescription: "Priority for cross-deployment scaling, from 1 to 100. Omit or set to 0 to leave unset. Higher values win when there is contention.",
-						Validators: []validator.Int64{
-							int64validator.Between(0, 100),
-						},
-					},
+					"priority":         deploymentPriorityAttribute(),
 					"claims":           capacityClaimsAttribute(),
 					"capacity_classes": capacityClassesAttribute(),
 					"concurrency": schema.Int64Attribute{
@@ -477,59 +475,13 @@ func (r *InferenceDeploymentResource) Schema(_ context.Context, _ resource.Schem
 				},
 			},
 			"egress": deploymentEgressAttribute(),
+			"stages": deploymentStagesAttribute(),
 			"pd": schema.SingleNestedAttribute{
 				Optional:            true,
-				MarkdownDescription: "Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place.",
+				MarkdownDescription: "Prefill/decode disaggregation. When set, `resources` and `autoscaling` configure the decode pool and this object configures the prefill pool. `autoscaling.priority` applies to both pools. Omit `pd` when using `stages`. Requires the `dynamo-vllm` engine and an organization enabled for prefill/decode disaggregation. Adding, changing or removing it updates the deployment in place.",
 				Attributes: map[string]schema.Attribute{
-					"prefill_resources": schema.SingleNestedAttribute{
-						Required:            true,
-						MarkdownDescription: "GPU resource configuration for the prefill pool.",
-						Attributes: map[string]schema.Attribute{
-							"instance_type": schema.StringAttribute{
-								Required:            true,
-								MarkdownDescription: "The instance type to use for prefill workers.",
-								Validators: []validator.String{
-									stringvalidator.LengthAtLeast(1),
-								},
-							},
-							"gpu_count": schema.Int64Attribute{
-								Required:            true,
-								MarkdownDescription: "Number of GPUs per prefill instance. Must be one of: 1, 2, 4, 8, 16, 32, 64. Values above 16 require an enabled organization.",
-								Validators: []validator.Int64{
-									int64validator.OneOf(1, 2, 4, 8, 16, 32, 64),
-								},
-							},
-						},
-					},
-					"prefill_autoscaling": schema.SingleNestedAttribute{
-						Required:            true,
-						MarkdownDescription: "Autoscaling configuration for the prefill pool. The deployment-wide `autoscaling.priority` applies to both pools. Set capacity classes and claims independently for each pool; omitted prefill settings use API defaults.",
-						Attributes: map[string]schema.Attribute{
-							"capacity_classes": capacityClassesAttribute(),
-							"claims":           capacityClaimsAttribute(),
-							"min": schema.Int64Attribute{
-								Required:            true,
-								MarkdownDescription: "Minimum number of prefill instances. Must be ≥1.",
-								Validators: []validator.Int64{
-									int64validator.AtLeast(1),
-								},
-							},
-							"max": schema.Int64Attribute{
-								Required:            true,
-								MarkdownDescription: "Maximum number of prefill instances. Must be ≥1.",
-								Validators: []validator.Int64{
-									int64validator.AtLeast(1),
-								},
-							},
-							"concurrency": schema.Int64Attribute{
-								Optional:            true,
-								MarkdownDescription: "Concurrency per prefill instance target (≥1).",
-								Validators: []validator.Int64{
-									int64validator.AtLeast(1),
-								},
-							},
-						},
-					},
+					"prefill_resources":   poolResourcesAttribute(),
+					"prefill_autoscaling": poolAutoscalingAttribute(),
 				},
 			},
 			"traffic": schema.SingleNestedAttribute{
@@ -649,15 +601,36 @@ func (r *InferenceDeploymentResource) validateEngineAvailable(ctx context.Contex
 
 func (r *InferenceDeploymentResource) ValidateConfig(ctx context.Context, req resource.ValidateConfigRequest, resp *resource.ValidateConfigResponse) {
 	var engine types.String
-	var pd types.Object
+	var pd, stages, resources, scaling types.Object
+	for key, dest := range map[string]*types.Object{"pd": &pd, "stages": &stages, deploymentResourcesKey: &resources, deploymentAutoscalingKey: &scaling} {
+		resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root(key), dest)...)
+	}
 	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("runtime").AtName("engine"), &engine)...)
-	resp.Diagnostics.Append(req.Config.GetAttribute(ctx, path.Root("pd"), &pd)...)
-	if resp.Diagnostics.HasError() || engine.IsUnknown() || engine.IsNull() || pd.IsNull() || pd.IsUnknown() {
+	if resp.Diagnostics.HasError() {
 		return
 	}
-	if engine.ValueString() != "dynamo-vllm" {
-		resp.Diagnostics.AddAttributeError(path.Root("pd"), "Unsupported engine for pd", fmt.Sprintf("pd requires runtime.engine = \"dynamo-vllm\", got %q.", engine.ValueString()))
+	if stages.IsNull() {
+		if resources.IsNull() || scaling.IsNull() {
+			resp.Diagnostics.AddError("Missing deployment configuration", "Set both resources and autoscaling when stages is omitted.")
+		}
+	} else if !stages.IsUnknown() {
+		if knownObject(resources) || knownObject(scaling) || knownObject(pd) {
+			resp.Diagnostics.AddAttributeError(path.Root("stages"), "Conflicting deployment configuration", "stages cannot be combined with resources, autoscaling, or pd.")
+		}
 	}
+	if engine.IsUnknown() || engine.IsNull() || engine.ValueString() == "dynamo-vllm" {
+		return
+	}
+	if knownObject(pd) {
+		resp.Diagnostics.AddAttributeError(path.Root("pd"), "Unsupported engine for pd", fmt.Sprintf("pd requires runtime.engine = %q, got %q.", "dynamo-vllm", engine.ValueString()))
+	}
+	if knownObject(stages) {
+		resp.Diagnostics.AddAttributeError(path.Root("stages"), "Unsupported engine for stages", fmt.Sprintf("stages require runtime.engine = %q, got %q.", "dynamo-vllm", engine.ValueString()))
+	}
+}
+
+func knownObject(o types.Object) bool {
+	return !o.IsNull() && !o.IsUnknown()
 }
 
 func (r *InferenceDeploymentResource) Create(ctx context.Context, req resource.CreateRequest, resp *resource.CreateResponse) {
@@ -895,6 +868,7 @@ type deploymentFields struct {
 	Traffic     *inferencev1.DeploymentTraffic
 	HotLoad     *inferencev1.DeploymentHotLoad
 	PD          *inferencev1.DeploymentPD
+	Stages      *inferencev1.DeploymentStages
 	Egress      *inferencev1.DeploymentEgress
 }
 
@@ -916,18 +890,10 @@ func buildDeploymentFields(ctx context.Context, m *InferenceDeploymentResourceMo
 		Runtime: &inferencev1.DeploymentRuntime{
 			Engine: m.Runtime.Engine.ValueString(),
 		},
-		Resources: &inferencev1.DeploymentResources{
-			InstanceType: m.Resources.InstanceType.ValueString(),
-			GpuCount:     uint32(m.Resources.GpuCount.ValueInt64()), //nolint:gosec
-		},
 		Model: &inferencev1.DeploymentModel{
 			Name:   m.Model.Name.ValueString(),
 			Bucket: m.Model.Bucket.ValueString(),
 			Path:   m.Model.Path.ValueString(),
-		},
-		Autoscaling: &inferencev1.DeploymentAutoscaling{
-			Min: uint32(m.Autoscaling.Min.ValueInt64()), //nolint:gosec
-			Max: uint32(m.Autoscaling.Max.ValueInt64()), //nolint:gosec
 		},
 		Traffic: &inferencev1.DeploymentTraffic{},
 	}
@@ -950,21 +916,24 @@ func buildDeploymentFields(ctx context.Context, m *InferenceDeploymentResourceMo
 	if !m.Runtime.Version.IsNull() && !m.Runtime.Version.IsUnknown() {
 		f.Runtime.Version = m.Runtime.Version.ValueString()
 	}
-	if !m.Runtime.EngineConfig.IsNull() && !m.Runtime.EngineConfig.IsUnknown() {
-		ec := map[string]string{}
-		diagnostics.Append(m.Runtime.EngineConfig.ElementsAs(ctx, &ec, false)...)
-		if diagnostics.HasError() {
-			return deploymentFields{}, diagnostics
-		}
-		f.Runtime.EngineConfig = ec
+	diagnostics.Append(engineMapsToProto(ctx, m.Runtime.EngineConfig, m.Runtime.EngineEnv, &f.Runtime.EngineConfig, &f.Runtime.EngineEnv)...)
+	var egressDiags diag.Diagnostics
+	f.Egress, egressDiags = egressToProto(ctx, m.Egress)
+	diagnostics.Append(egressDiags...)
+	if m.Stages != nil {
+		var stageDiags diag.Diagnostics
+		f.Stages, stageDiags = stagesToProto(ctx, m.Stages)
+		diagnostics.Append(stageDiags...)
+		return f, diagnostics
 	}
-	if !m.Runtime.EngineEnv.IsNull() && !m.Runtime.EngineEnv.IsUnknown() {
-		ee := map[string]string{}
-		diagnostics.Append(m.Runtime.EngineEnv.ElementsAs(ctx, &ee, false)...)
-		if diagnostics.HasError() {
-			return deploymentFields{}, diagnostics
-		}
-		f.Runtime.EngineEnv = ee
+	if m.Resources == nil || m.Autoscaling == nil {
+		diagnostics.AddError("Missing deployment configuration", "Set both resources and autoscaling when stages is omitted.")
+		return f, diagnostics
+	}
+	f.Resources = resourcesToProto(m.Resources)
+	f.Autoscaling = &inferencev1.DeploymentAutoscaling{
+		Min: uint32(m.Autoscaling.Min.ValueInt64()), //nolint:gosec
+		Max: uint32(m.Autoscaling.Max.ValueInt64()), //nolint:gosec
 	}
 	if !m.Autoscaling.Priority.IsNull() && !m.Autoscaling.Priority.IsUnknown() {
 		f.Autoscaling.Priority = uint32(m.Autoscaling.Priority.ValueInt64()) //nolint:gosec
@@ -979,9 +948,6 @@ func buildDeploymentFields(ctx context.Context, m *InferenceDeploymentResourceMo
 	if !m.Autoscaling.Claims.IsNull() && !m.Autoscaling.Claims.IsUnknown() {
 		diagnostics.Append(m.Autoscaling.Claims.ElementsAs(ctx, &f.Autoscaling.Claims, false)...)
 	}
-	var egressDiags diag.Diagnostics
-	f.Egress, egressDiags = egressToProto(ctx, m.Egress)
-	diagnostics.Append(egressDiags...)
 	var pdDiags diag.Diagnostics
 	f.PD, pdDiags = pdToProto(ctx, m.PD)
 	diagnostics.Append(pdDiags...)
@@ -989,30 +955,27 @@ func buildDeploymentFields(ctx context.Context, m *InferenceDeploymentResourceMo
 }
 
 func pdToProto(ctx context.Context, m *DeploymentPDModel) (*inferencev1.DeploymentPD, diag.Diagnostics) {
-	var diagnostics diag.Diagnostics
 	if m == nil {
-		return nil, diagnostics
+		return nil, nil
 	}
-	pool := m.PrefillAutoscaling
-	result := &inferencev1.DeploymentPD{
-		PrefillResources: &inferencev1.DeploymentResources{
-			InstanceType: m.PrefillResources.InstanceType.ValueString(),
-			GpuCount:     uint32(m.PrefillResources.GpuCount.ValueInt64()), //nolint:gosec
-		},
-		// Like the decode pool, these values have only a lower bound, so values above
-		// math.MaxUint32 wrap. An upper bound for both pools is a planned follow-up.
-		PrefillAutoscaling: &inferencev1.DeploymentPDPoolAutoscaling{
-			Min:         uint32(pool.Min.ValueInt64()),         //nolint:gosec
-			Max:         uint32(pool.Max.ValueInt64()),         //nolint:gosec
-			Concurrency: uint32(pool.Concurrency.ValueInt64()), //nolint:gosec
-		},
-	}
-	classes, classDiags := capacityClassesToProto(ctx, pool.CapacityClasses)
-	diagnostics.Append(classDiags...)
-	result.PrefillAutoscaling.CapacityClasses = classes
+	scaling, diags := poolAutoscalingToProto(ctx, m.PrefillAutoscaling)
+	return &inferencev1.DeploymentPD{PrefillResources: resourcesToProto(m.PrefillResources), PrefillAutoscaling: scaling}, diags
+}
 
+func resourcesToProto(m *ResourcesModel) *inferencev1.DeploymentResources {
+	return &inferencev1.DeploymentResources{InstanceType: m.InstanceType.ValueString(), GpuCount: uint32(m.GpuCount.ValueInt64())} //nolint:gosec
+}
+
+func poolAutoscalingToProto(ctx context.Context, pool *PDPoolAutoscalingModel) (*inferencev1.DeploymentPDPoolAutoscaling, diag.Diagnostics) {
+	classes, diagnostics := capacityClassesToProto(ctx, pool.CapacityClasses)
+	result := &inferencev1.DeploymentPDPoolAutoscaling{
+		Min:             uint32(pool.Min.ValueInt64()),         //nolint:gosec
+		Max:             uint32(pool.Max.ValueInt64()),         //nolint:gosec
+		Concurrency:     uint32(pool.Concurrency.ValueInt64()), //nolint:gosec
+		CapacityClasses: classes,
+	}
 	if !pool.Claims.IsNull() && !pool.Claims.IsUnknown() {
-		diagnostics.Append(pool.Claims.ElementsAs(ctx, &result.PrefillAutoscaling.Claims, false)...)
+		diagnostics.Append(pool.Claims.ElementsAs(ctx, &result.Claims, false)...)
 	}
 	return result, diagnostics
 }
@@ -1033,6 +996,7 @@ func toCreateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (
 		Traffic:     f.Traffic,
 		HotLoad:     f.HotLoad,
 		Pd:          f.PD,
+		Stages:      f.Stages,
 		Egress:      f.Egress,
 	}, diags
 }
@@ -1054,6 +1018,7 @@ func toUpdateRequest(ctx context.Context, m *InferenceDeploymentResourceModel) (
 		Traffic:     f.Traffic,
 		HotLoad:     f.HotLoad,
 		Pd:          f.PD,
+		Stages:      f.Stages,
 		Egress:      f.Egress,
 	}, diags
 }
@@ -1070,18 +1035,8 @@ func ensureDeploymentNested(m *InferenceDeploymentResourceModel) {
 			EngineEnv:    types.MapNull(types.StringType),
 		}
 	}
-	if m.Resources == nil {
-		m.Resources = &ResourcesModel{}
-	}
 	if m.Model == nil {
 		m.Model = &DeploymentModelConfig{}
-	}
-	if m.Autoscaling == nil {
-		m.Autoscaling = &AutoscalingModel{
-			Priority:        types.Int64Null(),
-			Concurrency:     types.Int64Null(),
-			CapacityClasses: types.ListNull(types.StringType),
-		}
 	}
 	if m.Traffic == nil {
 		m.Traffic = &TrafficModel{Weight: types.Int64Null()}
@@ -1109,36 +1064,43 @@ func pdFromProto(pd *inferencev1.DeploymentPD, previous *DeploymentPDModel) (*De
 	if pd == nil {
 		return nil, diagnostics
 	}
-	as := pd.GetPrefillAutoscaling()
+	var prior *PDPoolAutoscalingModel
+	if previous != nil {
+		prior = previous.PrefillAutoscaling
+	}
+	scaling, diags := poolAutoscalingFromProto(pd.GetPrefillAutoscaling(), prior)
+	return &DeploymentPDModel{PrefillResources: resourcesFromProto(pd.GetPrefillResources()), PrefillAutoscaling: scaling}, diags
+}
+
+func resourcesFromProto(res *inferencev1.DeploymentResources) *ResourcesModel {
+	if res == nil {
+		return nil
+	}
+	return &ResourcesModel{InstanceType: types.StringValue(res.GetInstanceType()), GpuCount: types.Int64Value(int64(res.GetGpuCount()))}
+}
+
+func poolAutoscalingFromProto(as *inferencev1.DeploymentPDPoolAutoscaling, previous *PDPoolAutoscalingModel) (*PDPoolAutoscalingModel, diag.Diagnostics) {
+	var diagnostics diag.Diagnostics
 	concurrency := types.Int64Null()
 	if as.GetConcurrency() != 0 {
 		concurrency = types.Int64Value(int64(as.GetConcurrency()))
 	}
 	currentClaims, currentClasses := types.ListNull(types.StringType), types.ListNull(types.StringType)
-	if previous != nil && previous.PrefillAutoscaling != nil {
-		currentClaims = previous.PrefillAutoscaling.Claims
-		currentClasses = previous.PrefillAutoscaling.CapacityClasses
+	if previous != nil {
+		currentClaims = previous.Claims
+		currentClasses = previous.CapacityClasses
 	}
 	claims, diags := stringListPreservingNull(currentClaims, as.GetClaims())
 	diagnostics.Append(diags...)
-	var classes []string
+	classes := make([]string, 0, len(as.GetCapacityClasses()))
 	for _, c := range as.GetCapacityClasses() {
 		classes = append(classes, c.String())
 	}
 	classList, diags := stringListPreservingNull(currentClasses, classes)
 	diagnostics.Append(diags...)
-	return &DeploymentPDModel{
-		PrefillResources: &ResourcesModel{
-			InstanceType: types.StringValue(pd.GetPrefillResources().GetInstanceType()),
-			GpuCount:     types.Int64Value(int64(pd.GetPrefillResources().GetGpuCount())),
-		},
-		PrefillAutoscaling: &PDPoolAutoscalingModel{
-			Min:             types.Int64Value(int64(as.GetMin())),
-			Max:             types.Int64Value(int64(as.GetMax())),
-			Concurrency:     concurrency,
-			Claims:          claims,
-			CapacityClasses: classList,
-		},
+	return &PDPoolAutoscalingModel{
+		Min: types.Int64Value(int64(as.GetMin())), Max: types.Int64Value(int64(as.GetMax())),
+		Concurrency: concurrency, Claims: claims, CapacityClasses: classList,
 	}, diagnostics
 }
 
@@ -1223,11 +1185,10 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 		diagnostics.Append(setRuntimeFromDeployment(m.Runtime, rt)...)
 	}
 
-	// resources
-	if res := spec.GetResources(); res != nil {
-		m.Resources.InstanceType = types.StringValue(res.GetInstanceType())
-		m.Resources.GpuCount = types.Int64Value(int64(res.GetGpuCount()))
-	}
+	m.Resources = resourcesFromProto(spec.GetResources())
+	var stageDiags diag.Diagnostics
+	m.Stages, stageDiags = stagesFromProto(spec.GetStages(), m.Stages)
+	diagnostics.Append(stageDiags...)
 
 	// model
 	if mod := spec.GetModel(); mod != nil {
@@ -1237,7 +1198,12 @@ func setFromDeployment(m *InferenceDeploymentResourceModel, d *inferencev1.Deplo
 	}
 
 	// autoscaling
-	if as := spec.GetAutoscaling(); as != nil {
+	if as := spec.GetAutoscaling(); as == nil {
+		m.Autoscaling = nil
+	} else {
+		if m.Autoscaling == nil {
+			m.Autoscaling = &AutoscalingModel{}
+		}
 		claims, diags := stringListPreservingNull(m.Autoscaling.Claims, as.GetClaims())
 		diagnostics.Append(diags...)
 		m.Autoscaling.Claims = claims

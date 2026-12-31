@@ -35,6 +35,23 @@ resource "coreweave_inference_deployment" "example" {
     concurrency      = 16
   }
 
+  # For staged serving, replace runtime, resources and autoscaling above with
+  # the following configuration. Omit pd. Remove prefill for aggregated serving.
+  # runtime = { engine = "dynamo-vllm" }
+  # stages = {
+  #   priority = 100
+  #   decode = {
+  #     resources     = { instance_type = "gb300-4x-e", gpu_count = 4 }
+  #     autoscaling   = { min = 1, max = 4, concurrency = 16 }
+  #     engine_config = { "max-model-len" = "8192" }
+  #   }
+  #   prefill = {
+  #     resources     = { instance_type = "gb300-4x-e", gpu_count = 2 }
+  #     autoscaling   = { min = 1, max = 8, concurrency = 8 }
+  #     engine_config = { "max-model-len" = "8192" }
+  #   }
+  # }
+
   traffic = {
     weight = 100
   }
