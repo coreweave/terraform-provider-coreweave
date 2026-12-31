@@ -295,6 +295,22 @@ func (f *fakeObjectStorage) setBucketPolicy(t *testing.T, name, policy string) {
 	stored.policy = policy
 }
 
+// setBucketVersioning replaces the named bucket's versioning status without
+// an S3 request, as a change made outside Terraform would. An empty status
+// makes the bucket unversioned.
+func (f *fakeObjectStorage) setBucketVersioning(t *testing.T, name, status string) {
+	t.Helper()
+
+	f.mu.Lock()
+	defer f.mu.Unlock()
+
+	stored, exists := f.buckets[name]
+	if !exists {
+		t.Fatalf("bucket %q is missing from the fake", name)
+	}
+	stored.versioning = status
+}
+
 // addBucket stores a bucket without an S3 request, as one created outside
 // Terraform would exist.
 func (f *fakeObjectStorage) addBucket(t *testing.T, name, zone string, tags map[string]string) {

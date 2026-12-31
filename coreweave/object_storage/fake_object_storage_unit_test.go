@@ -202,6 +202,16 @@ func TestFakeObjectStorageChangesBucketsOutsideS3(t *testing.T) {
 		t.Errorf("GetBucketPolicy after removing the policy = %d, want %d", got, http.StatusNotFound)
 	}
 
+	// A bucket added outside S3 requests is unversioned, and a versioning
+	// status set outside S3 requests is served as stored.
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?versioning", ""); status != http.StatusOK || strings.Contains(body, "<Status>") {
+		t.Errorf("GetBucketVersioning = %d %q, want %d with no status", status, body, http.StatusOK)
+	}
+	fake.setBucketVersioning(t, "bucket", "Enabled")
+	if status, body := fakeS3Response(t, fake, http.MethodGet, "/bucket?versioning", ""); status != http.StatusOK || !strings.Contains(body, "<Status>Enabled</Status>") {
+		t.Errorf("GetBucketVersioning = %d %q, want %d with status Enabled", status, body, http.StatusOK)
+	}
+
 	// A bucket deleted outside S3 requests no longer exists.
 	fake.deleteBucket(t, "bucket")
 	if got := fakeS3Status(t, fake, http.MethodHead, "/bucket", ""); got != http.StatusNotFound {
